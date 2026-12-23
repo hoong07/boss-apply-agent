@@ -160,39 +160,41 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
   return (
     <section className="baa-panel" aria-label="Boss Apply Agent 控制面板">
       <header className="baa-header">
-        <div className="baa-title-group">
-          <span className="baa-logo">B</span>
-          <div>
+        <div className="baa-header-top">
+          <div className="baa-title-group">
+            <span className="baa-logo">B</span>
             <div className="baa-title-row">
               <span className="baa-title">Boss Apply Agent</span>
               <span className="baa-tag">MVP</span>
             </div>
-            <div className="baa-subtitle">限速自动投递 · 双去重 · 风控熔断</div>
+          </div>
+          <div className="baa-header-actions">
+            <button
+              type="button"
+              className="baa-icon-btn"
+              onClick={() => setExpanded(false)}
+              title="折叠为胶囊"
+              aria-label="折叠面板"
+            >
+              ─
+            </button>
+            <button
+              type="button"
+              className="baa-icon-btn"
+              onClick={() => setVisible(false)}
+              title="隐藏面板（点击浏览器工具栏扩展图标可重新打开）"
+              aria-label="隐藏面板"
+            >
+              ×
+            </button>
           </div>
         </div>
-        <div className="baa-header-actions">
+        <div className="baa-header-sub">
+          <div className="baa-subtitle">限速自动投递 · 双去重 · 风控熔断</div>
           <span className={`baa-badge baa-badge-${statusInfo.tone}`}>
             <span className={`baa-dot baa-dot-${statusInfo.tone}`} />
             {statusInfo.label}
           </span>
-          <button
-            type="button"
-            className="baa-icon-btn"
-            onClick={() => setExpanded(false)}
-            title="折叠为胶囊"
-            aria-label="折叠面板"
-          >
-            ─
-          </button>
-          <button
-            type="button"
-            className="baa-icon-btn"
-            onClick={() => setVisible(false)}
-            title="隐藏面板（点击浏览器工具栏扩展图标可重新打开）"
-            aria-label="隐藏面板"
-          >
-            ×
-          </button>
         </div>
       </header>
 

@@ -52,12 +52,17 @@ export const BOSS_SELECTORS = {
     '.job-detail-box .name',
     '.job-detail-container .job-name',
     '.job-detail-box h1',
+    '.job-name',
+    '.name',
+    'h1',
   ],
   detailCompany: [
     '.job-detail-box .company-name',
     '.job-detail-header .company-name',
     '.sider-company .company-info a',
     '.job-detail-box .boss-info-attr',
+    '.company-name a',
+    '.company-name',
   ],
   detailChatButton: [
     '.job-detail-box .op-btn-chat',

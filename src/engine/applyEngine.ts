@@ -129,6 +129,7 @@ export class ApplyEngine {
     this.circuitBreaker.setThreshold(this.config.maxConsecutiveFailures);
     this.activeRisk = null;
     this.currentJob = null;
+    this.adapter.clearHighlights();
 
     const purged = await this.appliedRepo.purgeExpired(this.config.dedupeExpireDays, this.now());
     const historyCount = await this.appliedRepo.count();
@@ -313,14 +314,9 @@ export class ApplyEngine {
             return;
           }
 
-          if (detailResult.alreadyCommunicated) {
-            this.stats.skippedCount += 1;
-            this.pushLog('info', `跳过（详情页已沟通）：${job.title} · ${job.company}`, job.jobKey);
-            this.emit();
-            continue;
-          }
-
           if (!detailResult.matched) {
+            this.adapter.highlightJobCard(job, 'clear');
+            this.adapter.highlightDetailChatButton('clear');
             this.stats.failedCount += 1;
             const reason = detailResult.reason ?? '详情区未匹配';
             this.pushLog('warn', `打开详情失败（${reason}）：${job.title}`, job.jobKey);
@@ -329,6 +325,15 @@ export class ApplyEngine {
               this.enterRiskPause(tripped);
               return;
             }
+            this.emit();
+            continue;
+          }
+
+          if (detailResult.alreadyCommunicated) {
+            this.adapter.highlightJobCard(job, 'clear');
+            this.adapter.highlightDetailChatButton('clear');
+            this.stats.skippedCount += 1;
+            this.pushLog('info', `跳过（详情页已沟通）：${job.title} · ${job.company}`, job.jobKey);
             this.emit();
             continue;
           }
@@ -343,6 +348,7 @@ export class ApplyEngine {
           // 6. Execute Dry-Run or real apply
           if (this.config.dryRun) {
             this.adapter.highlightJobCard(job, 'dry-run');
+            this.adapter.highlightDetailChatButton('dry-run');
             this.stats.dryRunCount += 1;
             this.circuitBreaker.recordSuccess();
             this.pushLog(
@@ -373,6 +379,8 @@ export class ApplyEngine {
             }
 
             if (actionResult.status === 'already_communicated') {
+              this.adapter.highlightJobCard(job, 'clear');
+              this.adapter.highlightDetailChatButton('clear');
               this.stats.skippedCount += 1;
               this.circuitBreaker.recordSuccess();
               this.pushLog('info', `跳过（按钮显示已沟通）：${job.title} · ${job.company}`, job.jobKey);
@@ -381,6 +389,8 @@ export class ApplyEngine {
             }
 
             if (actionResult.status === 'failed') {
+              this.adapter.highlightJobCard(job, 'clear');
+              this.adapter.highlightDetailChatButton('clear');
               this.stats.failedCount += 1;
               const reason = actionResult.reason ?? '投递动作未确认成功';
               this.pushLog('warn', `投递失败（${reason}）：${job.title}`, job.jobKey);
@@ -430,6 +440,7 @@ export class ApplyEngine {
       }
 
       if (signal.aborted) {
+        this.clearActiveHighlights();
         this.currentJob = null;
         this.status = 'idle';
         this.pushLog('warn', '已手动急停，状态恢复待命');
@@ -437,6 +448,7 @@ export class ApplyEngine {
       }
     } catch (error) {
       if (isAbortError(error) || signal.aborted) {
+        this.clearActiveHighlights();
         this.currentJob = null;
         this.status = 'idle';
         this.pushLog('warn', '已手动急停，状态恢复待命');
@@ -444,6 +456,7 @@ export class ApplyEngine {
         return;
       }
 
+      this.clearActiveHighlights();
       this.currentJob = null;
       this.status = 'error';
       const message = error instanceof Error ? error.message : String(error);
@@ -452,7 +465,15 @@ export class ApplyEngine {
     }
   }
 
+  private clearActiveHighlights(): void {
+    if (this.currentJob) {
+      this.adapter.highlightJobCard(this.currentJob, 'clear');
+    }
+    this.adapter.highlightDetailChatButton('clear');
+  }
+
   private enterRiskPause(signal: RiskSignal): void {
+    this.clearActiveHighlights();
     this.circuitBreaker.tripOnRisk(signal);
     this.activeRisk = { ...signal };
     this.currentJob = null;

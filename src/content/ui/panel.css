@@ -71,15 +71,32 @@
 
 .baa-header {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.baa-header-top {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+
+.baa-header-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .baa-title-group {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
 }
 
 .baa-logo {
@@ -100,12 +117,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .baa-title {
   font-size: 14px;
   font-weight: 700;
   color: #0f172a;
+  white-space: nowrap;
+  line-height: 1.25;
 }
 
 .baa-tag {
@@ -116,18 +136,26 @@
   background: #f0fdfa;
   color: #0f766e;
   border: 1px solid #99f6e4;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .baa-subtitle {
   font-size: 11px;
   color: #64748b;
-  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
 }
 
 .baa-header-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .baa-badge {
@@ -138,6 +166,7 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 

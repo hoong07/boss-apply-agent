@@ -15,6 +15,8 @@ export interface SiteAdapter {
   scanVisibleJobs(): JobSummary[];
   openJobDetail(job: JobSummary, signal: AbortSignal): Promise<OpenDetailResult>;
   highlightJobCard(job: JobSummary, mode: CardHighlightMode): void;
+  highlightDetailChatButton(mode: CardHighlightMode): void;
+  clearHighlights(): void;
   triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult>;
   scrollForMoreJobs(signal: AbortSignal): Promise<boolean>;
   detectRiskSignal(): RiskSignal | null;

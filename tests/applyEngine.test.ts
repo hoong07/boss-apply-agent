@@ -44,6 +44,8 @@ class MockSiteAdapter implements SiteAdapter {
     status: 'applied',
   });
   highlights: Array<{ jobKey: string; mode: CardHighlightMode }> = [];
+  buttonHighlights: CardHighlightMode[] = [];
+  clearHighlightsCalls = 0;
   triggerApplyCalls: string[] = [];
   scrollCalls = 0;
 
@@ -61,6 +63,14 @@ class MockSiteAdapter implements SiteAdapter {
 
   highlightJobCard(job: JobSummary, mode: CardHighlightMode): void {
     this.highlights.push({ jobKey: job.jobKey, mode });
+  }
+
+  highlightDetailChatButton(mode: CardHighlightMode): void {
+    this.buttonHighlights.push(mode);
+  }
+
+  clearHighlights(): void {
+    this.clearHighlightsCalls += 1;
   }
 
   async triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult> {
@@ -231,6 +241,8 @@ describe('ApplyEngine', () => {
     expect(snap.status).toBe('idle');
     expect(snap.stats.appliedCount).toBe(1);
     expect(adapter.triggerApplyCalls).toEqual(['boss:job-1']);
+    expect(adapter.buttonHighlights.at(-1)).toBe('clear');
+    expect(adapter.highlights.at(-1)).toEqual({ jobKey: 'boss:job-1', mode: 'clear' });
   });
 
   it('immediately trips into paused_risk on risk signal without counting apply or writing dedupe', async () => {
@@ -264,6 +276,7 @@ describe('ApplyEngine', () => {
     expect(snap.stats.appliedCount).toBe(0);
     expect(await appliedRepo.count()).toBe(0);
     expect(adapter.triggerApplyCalls).toEqual(['boss:job-1']);
+    expect(adapter.buttonHighlights.at(-1)).toBe('clear');
   });
 
   it('trips into paused_risk after reaching consecutive failure threshold', async () => {
@@ -315,7 +328,43 @@ describe('ApplyEngine', () => {
     expect(snap.stats.appliedCount).toBe(0);
     expect(adapter.triggerApplyCalls).toEqual([]);
     expect(await appliedRepo.count()).toBe(0);
+    expect(adapter.clearHighlightsCalls).toBe(1);
     expect(adapter.highlights.filter((h) => h.mode === 'dry-run')).toHaveLength(2);
+    expect(adapter.buttonHighlights).toEqual(['dry-run', 'dry-run']);
+  });
+
+  it('prioritizes !matched over alreadyCommunicated, clears highlights, and trips circuit breaker after 3 consecutive mismatches', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3), makeJob(4)]];
+    adapter.openDetailHandler = async () => ({
+      matched: false,
+      alreadyCommunicated: true,
+      reason: '等待职位详情面板匹配超时（标题失配）',
+    });
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ dryRun: false, maxApplyCount: 10, maxConsecutiveFailures: 3 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('paused_risk');
+    expect(snap.activeRisk?.kind).toBe('consecutive_failures');
+    expect(snap.stats.failedCount).toBe(3);
+    expect(snap.stats.skippedCount).toBe(0);
+    expect(snap.stats.appliedCount).toBe(0);
+    expect(adapter.triggerApplyCalls).toEqual([]);
+    expect(await appliedRepo.count()).toBe(0);
+    expect(adapter.highlights.filter((h) => h.mode === 'dry-run')).toHaveLength(0);
+    expect(adapter.buttonHighlights.filter((m) => m === 'dry-run')).toHaveLength(0);
+    expect(adapter.buttonHighlights.every((m) => m === 'clear')).toBe(true);
   });
 
   it('respects Phase 2 PreApplyHook filtering decisions', async () => {
