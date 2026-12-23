@@ -1,0 +1,396 @@
+import { describe, expect, it, vi } from 'vitest';
+import { extractJobKey } from '../src/adapter/bossAdapter';
+import type { CardHighlightMode, SiteAdapter } from '../src/adapter/types';
+import { ApplyEngine } from '../src/engine/applyEngine';
+import type { PreApplyHook } from '../src/engine/hooks';
+import { AbortError, Throttler } from '../src/engine/throttler';
+import { MIN_DELAY_FLOOR_MS } from '../src/shared/constants';
+import type {
+  ApplyActionResult,
+  JobSummary,
+  OpenDetailResult,
+  RiskSignal,
+} from '../src/shared/types';
+import { AppliedRepo } from '../src/storage/appliedRepo';
+import { ConfigRepo, normalizeApplyConfig } from '../src/storage/configRepo';
+import { MemoryStorageAdapter } from '../src/storage/storageAdapter';
+
+function makeJob(index: number, overrides: Partial<JobSummary> = {}): JobSummary {
+  return {
+    jobKey: `boss:job-${index}`,
+    title: `前端开发工程师 ${index}`,
+    company: `测试科技 ${index}`,
+    salary: '15-25K',
+    city: '北京',
+    jobUrl: `https://www.zhipin.com/job_detail/job-${index}.html`,
+    encryptJobId: `job-${index}`,
+    alreadyCommunicated: false,
+    cardIndex: index,
+    ...overrides,
+  };
+}
+
+class MockSiteAdapter implements SiteAdapter {
+  isListPage = true;
+  batches: JobSummary[][] = [[]];
+  batchIdx = 0;
+  riskQueue: Array<RiskSignal | null> = [];
+  persistentRisk: RiskSignal | null = null;
+  openDetailHandler: (job: JobSummary, signal: AbortSignal) => Promise<OpenDetailResult> = async () => ({
+    matched: true,
+    alreadyCommunicated: false,
+  });
+  triggerApplyHandler: (job: JobSummary, signal: AbortSignal) => Promise<ApplyActionResult> = async () => ({
+    status: 'applied',
+  });
+  highlights: Array<{ jobKey: string; mode: CardHighlightMode }> = [];
+  triggerApplyCalls: string[] = [];
+  scrollCalls = 0;
+
+  isJobListPage(): boolean {
+    return this.isListPage;
+  }
+
+  scanVisibleJobs(): JobSummary[] {
+    return this.batches[Math.min(this.batchIdx, this.batches.length - 1)] ?? [];
+  }
+
+  async openJobDetail(job: JobSummary, signal: AbortSignal): Promise<OpenDetailResult> {
+    return this.openDetailHandler(job, signal);
+  }
+
+  highlightJobCard(job: JobSummary, mode: CardHighlightMode): void {
+    this.highlights.push({ jobKey: job.jobKey, mode });
+  }
+
+  async triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult> {
+    this.triggerApplyCalls.push(job.jobKey);
+    return this.triggerApplyHandler(job, signal);
+  }
+
+  async scrollForMoreJobs(): Promise<boolean> {
+    this.scrollCalls += 1;
+    if (this.batchIdx + 1 < this.batches.length) {
+      this.batchIdx += 1;
+      return true;
+    }
+    return false;
+  }
+
+  detectRiskSignal(): RiskSignal | null {
+    if (this.persistentRisk) {
+      return this.persistentRisk;
+    }
+    if (this.riskQueue.length > 0) {
+      return this.riskQueue.shift() ?? null;
+    }
+    return null;
+  }
+
+  getDiagnostics(): string[] {
+    return [];
+  }
+}
+
+function createFastThrottler(recordedDelays: number[] = []): Throttler {
+  return new Throttler({
+    random: () => 0.5,
+    sleep: async (ms, signal) => {
+      recordedDelays.push(ms);
+      if (signal?.aborted) {
+        throw new AbortError();
+      }
+    },
+  });
+}
+
+describe('ApplyEngine', () => {
+  it('completes main apply flow with scrolling and marks dedupe records', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    const delays: number[] = [];
+
+    adapter.batches = [
+      [makeJob(1), makeJob(2)],
+      [makeJob(1), makeJob(2), makeJob(3)],
+    ];
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(delays),
+    });
+
+    await engine.start({ maxApplyCount: 10, minDelayMs: 4000, maxDelayMs: 8000 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.appliedCount).toBe(3);
+    expect(snap.stats.totalAppliedHistory).toBe(3);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1', 'boss:job-2', 'boss:job-3']);
+    expect(delays.every((ms) => ms >= MIN_DELAY_FLOOR_MS)).toBe(true);
+    expect(await appliedRepo.has('boss:job-1')).toBe(true);
+    expect(await appliedRepo.has('boss:job-3')).toBe(true);
+  });
+
+  it('performs double deduplication (page already communicated + local AppliedRepo)', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    await appliedRepo.markApplied({
+      jobKey: 'boss:job-2',
+      title: '前端开发工程师 2',
+      company: '测试科技 2',
+      appliedAt: Date.now(),
+    });
+
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [
+      [
+        makeJob(1, { alreadyCommunicated: true }),
+        makeJob(2),
+        makeJob(3),
+      ],
+    ];
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ maxApplyCount: 10 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.appliedCount).toBe(1);
+    expect(snap.stats.skippedCount).toBe(2);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-3']);
+  });
+
+  it('stops immediately when maxApplyCount is reached', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3), makeJob(4)]];
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ maxApplyCount: 2 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.appliedCount).toBe(2);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1', 'boss:job-2']);
+  });
+
+  it('supports immediate manual emergency stop during throttling sleep', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3)]];
+
+    let engineRef!: ApplyEngine;
+    const throttler = new Throttler({
+      sleep: (_ms, signal) =>
+        new Promise<void>((resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              reject(new AbortError());
+            },
+            { once: true },
+          );
+          // Trigger emergency stop as soon as we enter the first cooldown sleep
+          queueMicrotask(() => engineRef.stop());
+          void resolve;
+        }),
+    });
+
+    engineRef = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler,
+    });
+
+    await engineRef.start({ maxApplyCount: 10 });
+
+    const snap = engineRef.getSnapshot();
+    expect(snap.status).toBe('idle');
+    expect(snap.stats.appliedCount).toBe(1);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1']);
+  });
+
+  it('immediately trips into paused_risk on risk signal without counting apply or writing dedupe', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2)]];
+    adapter.triggerApplyHandler = async () => ({
+      status: 'risk',
+      risk: {
+        kind: 'daily_limit',
+        reason: '今日沟通次数已达平台上限',
+        matchedText: '沟通已达上限',
+        detectedAt: Date.now(),
+      },
+    });
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ maxApplyCount: 10 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('paused_risk');
+    expect(snap.activeRisk?.kind).toBe('daily_limit');
+    expect(snap.stats.appliedCount).toBe(0);
+    expect(await appliedRepo.count()).toBe(0);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1']);
+  });
+
+  it('trips into paused_risk after reaching consecutive failure threshold', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3), makeJob(4)]];
+    adapter.triggerApplyHandler = async () => ({
+      status: 'failed',
+      reason: '按钮未响应',
+    });
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ maxApplyCount: 10, maxConsecutiveFailures: 2 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('paused_risk');
+    expect(snap.activeRisk?.kind).toBe('consecutive_failures');
+    expect(snap.stats.failedCount).toBe(2);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1', 'boss:job-2']);
+  });
+
+  it('executes Dry-Run mode without clicking apply or writing dedupe storage', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3)]];
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ dryRun: true, maxApplyCount: 2 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.dryRunCount).toBe(2);
+    expect(snap.stats.appliedCount).toBe(0);
+    expect(adapter.triggerApplyCalls).toEqual([]);
+    expect(await appliedRepo.count()).toBe(0);
+    expect(adapter.highlights.filter((h) => h.mode === 'dry-run')).toHaveLength(2);
+  });
+
+  it('respects Phase 2 PreApplyHook filtering decisions', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [
+      [
+        makeJob(1, { company: '外包公司A' }),
+        makeJob(2, { company: '核心自研公司B' }),
+      ],
+    ];
+
+    const blacklistHook: PreApplyHook = {
+      name: 'company-blacklist',
+      evaluate: ({ job }) =>
+        job.company.includes('外包')
+          ? { action: 'skip', reason: '命中黑名单关键词：外包' }
+          : { action: 'allow' },
+    };
+
+    const hookSpy = vi.spyOn(blacklistHook, 'evaluate');
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+      hooks: [blacklistHook],
+    });
+
+    await engine.start({ maxApplyCount: 5 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(hookSpy).toHaveBeenCalledTimes(2);
+    expect(snap.stats.skippedCount).toBe(1);
+    expect(snap.stats.appliedCount).toBe(1);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-2']);
+  });
+
+  it('enforces the hard 2000ms throttling floor in both ConfigRepo and Throttler', () => {
+    const normalized = normalizeApplyConfig({ minDelayMs: 300, maxDelayMs: 500, maxApplyCount: 999 });
+    expect(normalized.minDelayMs).toBe(MIN_DELAY_FLOOR_MS);
+    expect(normalized.maxDelayMs).toBe(MIN_DELAY_FLOOR_MS);
+    expect(normalized.maxApplyCount).toBe(100);
+
+    const throttler = new Throttler({ random: () => 0 });
+    expect(throttler.computeDelayMs(100, 500)).toBe(MIN_DELAY_FLOOR_MS);
+  });
+
+  it('extracts stable jobKey with encryptJobId -> URL -> normalized title::company fallback', () => {
+    expect(
+      extractJobKey({
+        encryptJobId: 'abc123',
+        jobUrl: 'https://www.zhipin.com/job_detail/xyz999.html',
+        title: 'Frontend',
+        company: 'Acme',
+      }),
+    ).toBe('boss:abc123');
+
+    expect(
+      extractJobKey({
+        jobUrl: 'https://www.zhipin.com/job_detail/xyz999.html?ka=search',
+        title: 'Frontend',
+        company: 'Acme',
+      }),
+    ).toBe('boss:xyz999');
+
+    expect(
+      extractJobKey({
+        title: '  Senior   Frontend  ',
+        company: '  Acme   Corp ',
+      }),
+    ).toBe('senior frontend::acme corp');
+  });
+});
