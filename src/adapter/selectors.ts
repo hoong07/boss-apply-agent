@@ -47,31 +47,27 @@ export const BOSS_SELECTORS = {
     '.job-detail-section',
   ],
   detailTitle: [
-    '.job-detail-box .job-name',
     '.job-detail-header .name',
-    '.job-detail-box .name',
-    '.job-detail-container .job-name',
-    '.job-detail-box h1',
     '.job-name',
     '.name',
     'h1',
   ],
   detailCompany: [
-    '.job-detail-box .company-name',
     '.job-detail-header .company-name',
     '.sider-company .company-info a',
-    '.job-detail-box .boss-info-attr',
     '.company-name a',
     '.company-name',
+    '.boss-info-attr',
   ],
   detailChatButton: [
-    '.job-detail-box .op-btn-chat',
     '.job-detail-op .op-btn-chat',
-    '.job-detail-box a.btn-startchat',
-    '.job-detail-box button.btn-startchat',
-    '.btn-container .btn-startchat',
     '.op-btn.op-btn-chat',
+    '.op-btn-chat',
+    '.btn-container .btn-startchat',
+    'a.btn-startchat',
+    'button.btn-startchat',
     '[class*="op-btn-chat"]',
+    '[class*="btn-startchat"]',
   ],
   listScrollContainer: [
     '.search-job-result',
@@ -80,20 +76,27 @@ export const BOSS_SELECTORS = {
     '.job-list-container',
   ],
   dialogContainers: [
-    '.dialog-wrap',
-    '.boss-popup__wrapper',
-    '.boss-dialog',
     '.greet-boss-dialog',
+    '[class*="greet-boss"]',
+    '.boss-dialog__wrapper',
+    '.boss-dialog__body',
+    '.boss-dialog',
+    '.boss-popup__wrapper',
+    '.boss-layer__wrapper',
+    '.dialog-container',
+    '.dialog-box',
+    '.dialog-wrap',
     '.dialog-layer',
     '[role="dialog"]',
+    '[aria-modal="true"]',
     '.modal-wrap',
   ],
   dialogStayButtons: [
-    '.greet-boss-dialog .cancel-btn',
-    '.dialog-wrap .cancel-btn',
+    '.cancel-btn',
+    '.btn-cancel',
     '.boss-popup__close',
-    '.dialog-wrap .close',
     '.icon-close',
+    '.close',
   ],
 } as const;
 
@@ -106,7 +109,9 @@ export const BOSS_JOB_LIST_PATH_PATTERNS: readonly RegExp[] = [
 export const START_CHAT_TEXTS = ['立即沟通', '打招呼'] as const;
 export const ALREADY_CHAT_TEXTS = ['继续沟通', '已沟通'] as const;
 export const STAY_ON_PAGE_TEXTS = ['留在此页', '继续浏览', '我知道了', '取消'] as const;
-export const GREET_SUCCESS_TEXTS = ['已向BOSS发送', '已发送招呼', '留在此页', '立即查看'] as const;
+export const GREET_SUCCESS_STRONG_TEXTS = ['已向boss发送', '已发送招呼'] as const;
+export const GREET_SUCCESS_AUX_PAIR = ['留在此页', '继续沟通'] as const;
+export const GREET_SUCCESS_TEXTS = GREET_SUCCESS_STRONG_TEXTS;
 
 export const RISK_URL_RULES: ReadonlyArray<{
   keyword: string;

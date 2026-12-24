@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BossAdapter, isTitleMatched } from '../src/adapter/bossAdapter';
+import {
+  BossAdapter,
+  isDialogContainerVisible,
+  isGreetSuccessText,
+  isTitleMatched,
+} from '../src/adapter/bossAdapter';
 
 function markVisible(el: HTMLElement, width = 120, height = 36): void {
   el.getBoundingClientRect = () =>
@@ -69,6 +74,7 @@ function createDetailPane(params: {
 } {
   const container = document.createElement('div');
   container.className = params.containerClass ?? 'job-detail-box';
+  markVisible(container, 600, 500);
   if (params.jid) {
     container.setAttribute('data-jid', params.jid);
   }
@@ -360,5 +366,382 @@ describe('BossAdapter', () => {
     expect(card.style.getPropertyValue('outline')).toBe('1px dashed gray');
     expect(chatBtn.style.getPropertyValue('outline')).toBe('');
     expect(chatBtn.style.getPropertyValue('box-shadow')).toBe('0 2px 6px rgba(0, 0, 0, 0.2)');
+  });
+
+  it('BUG-4 #1 & #6: bypasses hidden .dialog-wrap short-circuit, recognizes .greet-boss-dialog even when chat button stays 立即沟通, and dismisses dialog', async () => {
+    // Hidden .dialog-wrap earlier in DOM used to short-circuit queryAllFirstMatch
+    const hiddenWrap = document.createElement('div');
+    hiddenWrap.className = 'dialog-wrap';
+    hiddenWrap.style.display = 'none';
+    hiddenWrap.textContent = '隐藏的无关弹窗';
+    document.body.appendChild(hiddenWrap);
+
+    const card = createJobCard({ jid: 'b4-1', title: 'React 实习生', company: '极客云' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: 'React 实习生',
+      company: '极客云',
+      chatText: '立即沟通',
+    });
+
+    const stayClickSpy = vi.fn();
+    chatBtn.addEventListener('click', () => {
+      // Simulate real Boss behavior: right chatBtn stays "立即沟通" while greet dialog pops up
+      const dialog = document.createElement('div');
+      dialog.className = 'greet-boss-dialog';
+      markVisible(dialog, 420, 260);
+      const title = document.createElement('div');
+      title.textContent = '已向 BOSS 发送消息';
+      const stayBtn = document.createElement('span');
+      stayBtn.className = 'cancel-btn';
+      stayBtn.textContent = '留在此页';
+      markVisible(stayBtn, 80, 32);
+      stayBtn.addEventListener('click', () => {
+        stayClickSpy();
+        dialog.remove();
+      });
+      dialog.append(title, stayBtn);
+      document.body.appendChild(dialog);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const resultPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await resultPromise;
+
+    expect(result).toEqual({ status: 'applied', clicked: true });
+    expect(stayClickSpy).toHaveBeenCalledTimes(1);
+    expect(chatBtn.textContent).toBe('立即沟通');
+    expect(document.querySelector('.greet-boss-dialog')).toBeNull();
+  });
+
+  it('BUG-4 #2: detectRiskSignal and triggerApply never short-circuit on hidden .dialog-wrap and prioritize risk over success', async () => {
+    const hiddenWrap = document.createElement('div');
+    hiddenWrap.className = 'dialog-wrap';
+    hiddenWrap.style.display = 'none';
+    document.body.appendChild(hiddenWrap);
+
+    const card = createJobCard({ jid: 'b4-risk', title: '前端工程师', company: '风控测试' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: '前端工程师',
+      company: '风控测试',
+      chatText: '立即沟通',
+    });
+
+    const closeSpy = vi.fn();
+    chatBtn.addEventListener('click', () => {
+      const riskDialog = document.createElement('div');
+      riskDialog.className = 'boss-dialog';
+      markVisible(riskDialog, 360, 220);
+      const body = document.createElement('div');
+      body.textContent = '提示：今日沟通已达上限，请完成滑块安全校验';
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'cancel-btn';
+      closeBtn.textContent = '留在此页';
+      markVisible(closeBtn, 80, 30);
+      closeBtn.addEventListener('click', closeSpy);
+      riskDialog.append(body, closeBtn);
+      document.body.appendChild(riskDialog);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const resultPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await resultPromise;
+
+    expect(result.status).toBe('risk');
+    expect(result.risk?.kind).toBe('daily_limit');
+    expect(adapter.detectRiskSignal()?.kind).toBe('daily_limit');
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+
+  it('BUG-4 #3: detects position:fixed dialogs (offsetParent===null) and zero-height wrapper with visible inner card', async () => {
+    // 1. position: fixed dialog with offsetParent === null
+    const fixedDialog = document.createElement('div');
+    fixedDialog.className = 'boss-dialog__wrapper';
+    fixedDialog.style.position = 'fixed';
+    fixedDialog.style.opacity = '1';
+    Object.defineProperty(fixedDialog, 'offsetParent', { value: null, configurable: true });
+    markVisible(fixedDialog, 400, 240);
+    fixedDialog.textContent = '已向BOSS发送消息';
+    document.body.appendChild(fixedDialog);
+    expect(isDialogContainerVisible(fixedDialog)).toBe(true);
+    fixedDialog.remove();
+
+    // 2. Zero-height outer wrapper (.dialog-wrap) containing position:fixed visible inner card
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dialog-wrap';
+    // wrapper keeps 0x0 rect in jsdom
+    const innerCard = document.createElement('div');
+    innerCard.style.position = 'fixed';
+    markVisible(innerCard, 380, 220);
+    innerCard.textContent = '已向BOSS发送消息';
+    const stayBtn = document.createElement('span');
+    stayBtn.textContent = '留在此页';
+    markVisible(stayBtn, 70, 28);
+    stayBtn.addEventListener('click', () => {
+      wrapper.style.display = 'none';
+    });
+    innerCard.appendChild(stayBtn);
+    wrapper.appendChild(innerCard);
+
+    expect(isDialogContainerVisible(wrapper)).toBe(true);
+
+    const card = createJobCard({ jid: 'b4-zero-h', title: '前端实习', company: '云测' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: '前端实习',
+      company: '云测',
+      chatText: '立即沟通',
+    });
+    chatBtn.addEventListener('click', () => {
+      document.body.appendChild(wrapper);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const resultPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await resultPromise;
+
+    expect(result).toEqual({ status: 'applied', clicked: true });
+    expect(isDialogContainerVisible(wrapper)).toBe(false);
+  });
+
+  it('BUG-4 #4: bounded fixed overlay fallback recognizes custom class greet modal while rejecting marketing "立即查看" popups', async () => {
+    expect(isGreetSuccessText('会员特惠活动，立即查看详情')).toBe(false);
+    expect(isGreetSuccessText('已向 BOSS 发送消息')).toBe(true);
+    expect(isGreetSuccessText('提示信息 留在此页 继续沟通')).toBe(true);
+
+    const card = createJobCard({ jid: 'b4-fallback', title: 'TS 开发', company: '新星科技' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: 'TS 开发',
+      company: '新星科技',
+      chatText: '立即沟通',
+    });
+
+    // Unrelated visible marketing modal with "立即查看" must NOT trigger false positive
+    const promoModal = document.createElement('div');
+    promoModal.className = 'boss-popup__wrapper';
+    markVisible(promoModal, 300, 200);
+    promoModal.textContent = '简历曝光升级，立即查看';
+    document.body.appendChild(promoModal);
+
+    chatBtn.addEventListener('click', () => {
+      const customToast = document.createElement('div');
+      customToast.className = 'custom-fixed-toast';
+      customToast.style.position = 'fixed';
+      customToast.style.zIndex = '2000';
+      markVisible(customToast, 360, 200);
+      const msg = document.createElement('p');
+      msg.textContent = '已向BOSS发送消息';
+      const stay = document.createElement('div');
+      stay.textContent = '留在此页';
+      markVisible(stay, 72, 28);
+      stay.addEventListener('click', () => customToast.remove());
+      customToast.append(msg, stay);
+      document.body.appendChild(customToast);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const resultPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await resultPromise;
+
+    expect(result).toEqual({ status: 'applied', clicked: true });
+    expect(document.querySelector('.custom-fixed-toast')).toBeNull();
+  });
+
+  it('BUG-4 #5: clicks non-button <span class="cancel-btn">留在此页</span> and strictly excludes 继续沟通', async () => {
+    const card = createJobCard({ jid: 'b4-span', title: '前端研发', company: '蓝鲸数科' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: '前端研发',
+      company: '蓝鲸数科',
+      chatText: '立即沟通',
+    });
+
+    const staySpy = vi.fn();
+    const continueChatSpy = vi.fn();
+
+    chatBtn.addEventListener('click', () => {
+      const dialog = document.createElement('div');
+      dialog.className = 'greet-boss-dialog';
+      markVisible(dialog, 420, 240);
+
+      const header = document.createElement('div');
+      header.textContent = '已向BOSS发送消息';
+
+      // Put 继续沟通 BEFORE 留在此页 to ensure exclusion works regardless of DOM order
+      const continueLink = document.createElement('a');
+      continueLink.className = 'btn-chat';
+      continueLink.textContent = '继续沟通';
+      markVisible(continueLink, 90, 32);
+      continueLink.addEventListener('click', continueChatSpy);
+
+      const staySpan = document.createElement('span');
+      staySpan.className = 'cancel-btn';
+      staySpan.textContent = '留在此页';
+      markVisible(staySpan, 90, 32);
+      staySpan.addEventListener('click', () => {
+        staySpy();
+        dialog.remove();
+      });
+
+      dialog.append(header, continueLink, staySpan);
+      document.body.appendChild(dialog);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const resultPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await resultPromise;
+
+    expect(result).toEqual({ status: 'applied', clicked: true });
+    expect(staySpy).toHaveBeenCalledTimes(1);
+    expect(continueChatSpy).not.toHaveBeenCalled();
+  });
+
+  it('BUG-4 #7 (Policy 1): cleans dismissible residual dialog before applying, and aborts without clicking when residual dialog cannot be dismissed', async () => {
+    const card = createJobCard({ jid: 'b4-residual', title: '全栈实习生', company: '智帆科技' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: '全栈实习生',
+      company: '智帆科技',
+      chatText: '立即沟通',
+    });
+
+    const applyClickSpy = vi.fn();
+    chatBtn.addEventListener('click', () => {
+      applyClickSpy();
+      chatBtn.textContent = '继续沟通';
+    });
+
+    // Case A: residual dialog cannot be closed -> abort without clicking chatBtn
+    const stuckDialog = document.createElement('div');
+    stuckDialog.className = 'greet-boss-dialog';
+    markVisible(stuckDialog, 400, 220);
+    stuckDialog.textContent = '已向BOSS发送消息';
+    document.body.appendChild(stuckDialog);
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const failPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1500);
+    const failResult = await failPromise;
+
+    expect(failResult.status).toBe('failed');
+    expect(failResult.clicked).toBe(false);
+    expect(failResult.reason).toContain('残留发送成功弹窗关闭失败');
+    expect(applyClickSpy).not.toHaveBeenCalled();
+
+    // Case B: make residual dialog dismissible -> closes first, then clicks current job and succeeds
+    const stayBtn = document.createElement('span');
+    stayBtn.textContent = '留在此页';
+    markVisible(stayBtn, 80, 30);
+    stayBtn.addEventListener('click', () => stuckDialog.remove());
+    stuckDialog.appendChild(stayBtn);
+
+    const okPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    const okResult = await okPromise;
+
+    expect(okResult).toEqual({ status: 'applied', clicked: true });
+    expect(applyClickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('BUG-4 #8 adapter side (Policy 2): returns applied with dialogDismissFailed=true when message sent but closing dialog times out', async () => {
+    const card = createJobCard({ jid: 'b4-dismiss-fail', title: 'Web 前端', company: '晨曦科技' });
+    document.body.appendChild(card);
+    const { chatBtn } = createDetailPane({
+      title: 'Web 前端',
+      company: '晨曦科技',
+      chatText: '立即沟通',
+    });
+
+    chatBtn.addEventListener('click', () => {
+      const stubbornDialog = document.createElement('div');
+      stubbornDialog.className = 'greet-boss-dialog';
+      markVisible(stubbornDialog, 400, 220);
+      stubbornDialog.textContent = '已向BOSS发送消息';
+      // Stay button does nothing so dialog never disappears
+      const brokenStay = document.createElement('span');
+      brokenStay.textContent = '留在此页';
+      markVisible(brokenStay, 80, 30);
+      stubbornDialog.appendChild(brokenStay);
+      document.body.appendChild(stubbornDialog);
+    });
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const promise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1600);
+    const result = await promise;
+
+    expect(result.status).toBe('applied');
+    expect(result.clicked).toBe(true);
+    expect(result.dialogDismissFailed).toBe(true);
+    expect(result.warningReason).toContain('已发送并已记录去重');
+  });
+
+  it('BUG-4 #10: skips leading hidden .job-detail-box, matches .op-btn-chat without self-prefix, and outputs read-only timeout diagnostics', async () => {
+    // Hidden stale .job-detail-box before the active visible one
+    const hiddenDetail = document.createElement('div');
+    hiddenDetail.className = 'job-detail-box';
+    hiddenDetail.style.display = 'none';
+    const hiddenTitle = document.createElement('h1');
+    hiddenTitle.className = 'job-name';
+    hiddenTitle.textContent = '隐藏旧职位';
+    hiddenDetail.appendChild(hiddenTitle);
+    document.body.appendChild(hiddenDetail);
+
+    const card = createJobCard({ jid: 'b4-scope', title: 'Next.js 工程师', company: '海浪科技' });
+    document.body.appendChild(card);
+    const { container, chatBtn } = createDetailPane({
+      containerClass: 'job-detail-box',
+      title: 'Next.js 工程师',
+      company: '海浪科技',
+      chatText: '立即沟通',
+    });
+    markVisible(container, 600, 500);
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+
+    // Directly finds visible .job-detail-box and its .op-btn-chat
+    const openResult = await adapter.openJobDetail(jobs[0], new AbortController().signal);
+    expect(openResult).toEqual({ matched: true, alreadyCommunicated: false });
+
+    // Trigger timeout diagnostic test (no state change on click)
+    const timeoutPromise = adapter.triggerApply(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5500);
+    const timeoutResult = await timeoutPromise;
+
+    expect(timeoutResult.status).toBe('failed');
+    expect(timeoutResult.clicked).toBe(true);
+    expect(timeoutResult.reason).toContain('详情按钮:「立即沟通」');
+    expect(timeoutResult.reason).toContain('可见浮层:');
+
+    // Missing chat button diagnostic includes container class & title
+    chatBtn.style.display = 'none';
+    const collectBtn = document.createElement('button');
+    collectBtn.textContent = '收藏';
+    markVisible(collectBtn, 60, 28);
+    container.appendChild(collectBtn);
+
+    const missingBtnPromise = adapter.openJobDetail(jobs[0], new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5000);
+    const missingBtnResult = await missingBtnPromise;
+
+    expect(missingBtnResult.matched).toBe(false);
+    expect(missingBtnResult.reason).toContain('div.job-detail-box');
+    expect(missingBtnResult.reason).toContain('Next.js 工程师');
+    expect(missingBtnResult.reason).toContain('收藏');
   });
 });

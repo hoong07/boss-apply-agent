@@ -1,4 +1,5 @@
 import { sleepAbortable } from '../engine/throttler';
+import { SHADOW_HOST_ID } from '../shared/constants';
 import type {
   ApplyActionResult,
   JobSummary,
@@ -9,7 +10,8 @@ import {
   ALREADY_CHAT_TEXTS,
   BOSS_JOB_LIST_PATH_PATTERNS,
   BOSS_SELECTORS,
-  GREET_SUCCESS_TEXTS,
+  GREET_SUCCESS_AUX_PAIR,
+  GREET_SUCCESS_STRONG_TEXTS,
   RISK_TEXT_RULES,
   RISK_URL_RULES,
   START_CHAT_TEXTS,
@@ -33,9 +35,19 @@ interface DetailFingerprint {
 
 const TITLE_INCLUDES_MIN_LEN = 4;
 const TITLE_INCLUDES_MIN_RATIO = 0.7;
+const FALLBACK_OVERLAY_MAX_TEXT_LEN = 600;
+const FALLBACK_OVERLAY_MIN_Z_INDEX = 100;
+const DISMISS_POLL_TIMEOUT_MS = 1000;
+const DISMISS_POLL_INTERVAL_MS = 100;
+const DIALOG_DISMISS_FAILED_WARNING =
+  '消息已发送并已记录去重，但自动关闭「留在此页」弹窗失败，请手动关闭后继续';
 
 export function normalizeKeyPart(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function normalizeCompactText(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, '');
 }
 
 export function isTitleMatched(detailTitleText: string, expectedTitle: string): boolean {
@@ -117,6 +129,10 @@ export function extractJobKey(input: {
   return `${normalizeKeyPart(input.title)}::${normalizeKeyPart(input.company)}`;
 }
 
+function isInsideExtensionHost(el: Element): boolean {
+  return el.id === SHADOW_HOST_ID || Boolean(el.closest(`#${SHADOW_HOST_ID}`));
+}
+
 function queryFirst(root: ParentNode, selectors: readonly string[]): HTMLElement | null {
   for (const selector of selectors) {
     const found = root.querySelector<HTMLElement>(selector);
@@ -139,6 +155,21 @@ function queryFirstVisible(root: ParentNode, selectors: readonly string[]): HTML
   return null;
 }
 
+function queryFirstVisibleContainer(
+  root: ParentNode,
+  selectors: readonly string[],
+): HTMLElement | null {
+  for (const selector of selectors) {
+    const nodes = Array.from(root.querySelectorAll<HTMLElement>(selector));
+    for (const node of nodes) {
+      if (isDialogContainerVisible(node)) {
+        return node;
+      }
+    }
+  }
+  return null;
+}
+
 function queryAllFirstMatch(root: ParentNode, selectors: readonly string[]): HTMLElement[] {
   for (const selector of selectors) {
     const nodes = Array.from(root.querySelectorAll<HTMLElement>(selector));
@@ -149,19 +180,74 @@ function queryAllFirstMatch(root: ParentNode, selectors: readonly string[]): HTM
   return [];
 }
 
+function queryAllUnique(root: ParentNode, selectors: readonly string[]): HTMLElement[] {
+  const unique = new Set<HTMLElement>();
+  for (const selector of selectors) {
+    const nodes = root.querySelectorAll<HTMLElement>(selector);
+    for (const node of nodes) {
+      if (!isInsideExtensionHost(node)) {
+        unique.add(node);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+function isStyleHidden(el: HTMLElement): boolean {
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if (cur.hidden) {
+      return true;
+    }
+    const style = window.getComputedStyle(cur);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return true;
+    }
+    const opacity = Number.parseFloat(style.opacity || '1');
+    if (Number.isFinite(opacity) && opacity <= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isElementVisible(el: Element | null): el is HTMLElement {
   if (!(el instanceof HTMLElement)) {
     return false;
   }
-  if (el.hidden) {
-    return false;
-  }
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+  if (isStyleHidden(el)) {
     return false;
   }
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
+}
+
+/**
+ * 弹窗与容器级可见性判定：
+ * - 严禁依赖 offsetParent（防止误杀 position: fixed 弹窗）
+ * - 支持外层 wrapper 为 0 高度但内部含 position: fixed 可见内容节点的真实弹窗结构
+ */
+export function isDialogContainerVisible(el: Element | null): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) {
+    return false;
+  }
+  if (isStyleHidden(el)) {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    return true;
+  }
+  const descendants = el.querySelectorAll<HTMLElement>('*');
+  for (const child of descendants) {
+    if (isStyleHidden(child)) {
+      continue;
+    }
+    const childRect = child.getBoundingClientRect();
+    if (childRect.width > 0 && childRect.height > 0 && readText(child).length > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readText(el: Element | null | undefined): string {
@@ -175,6 +261,56 @@ function hasAnyKeyword(text: string, keywords: readonly string[]): string | unde
     }
   }
   return undefined;
+}
+
+function hasNormalizedKeyword(text: string, keywords: readonly string[]): string | undefined {
+  const compact = normalizeCompactText(text);
+  for (const kw of keywords) {
+    if (compact.includes(normalizeCompactText(kw))) {
+      return kw;
+    }
+  }
+  return undefined;
+}
+
+function matchRiskRule(text: string): {
+  rule: (typeof RISK_TEXT_RULES)[number];
+  matched: string;
+} | null {
+  for (const rule of RISK_TEXT_RULES) {
+    const matched = hasNormalizedKeyword(text, rule.keywords);
+    if (matched) {
+      return { rule, matched };
+    }
+  }
+  return null;
+}
+
+export function isGreetSuccessText(text: string): boolean {
+  if (!text) {
+    return false;
+  }
+  if (matchRiskRule(text)) {
+    return false;
+  }
+  if (hasNormalizedKeyword(text, GREET_SUCCESS_STRONG_TEXTS)) {
+    return true;
+  }
+  const compact = normalizeCompactText(text);
+  return GREET_SUCCESS_AUX_PAIR.every((kw) => compact.includes(normalizeCompactText(kw)));
+}
+
+function describeElementBrief(el: HTMLElement): string {
+  const tag = el.tagName.toLowerCase();
+  const classes =
+    typeof el.className === 'string'
+      ? el.className
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+      : [];
+  return classes.length > 0 ? `${tag}.${classes.join('.')}` : tag;
 }
 
 function readDetailFingerprint(container: HTMLElement | null): DetailFingerprint {
@@ -283,9 +419,7 @@ export class BossAdapter implements SiteAdapter {
       return { matched: false, alreadyCommunicated: false, reason: '未找到对应职位卡片节点' };
     }
 
-    const prevFingerprint = readDetailFingerprint(
-      queryFirst(document, BOSS_SELECTORS.detailContainer),
-    );
+    const prevFingerprint = readDetailFingerprint(this.findDetailContainer());
 
     if (typeof card.scrollIntoView === 'function') {
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -320,7 +454,7 @@ export class BossAdapter implements SiteAdapter {
         return { matched: false, alreadyCommunicated: false, reason: '操作已中止' };
       }
 
-      const detailContainer = queryFirst(document, BOSS_SELECTORS.detailContainer);
+      const detailContainer = this.findDetailContainer();
       if (!detailContainer) {
         lastDiagnostic = '未找到职位详情容器';
       } else {
@@ -359,7 +493,7 @@ export class BossAdapter implements SiteAdapter {
         }
 
         if (!detailBtn) {
-          lastDiagnostic = '未找到可见沟通按钮';
+          lastDiagnostic = this.buildMissingChatButtonDiagnostic(detailContainer, current.rawTitle);
         } else if (!titleMatches) {
           lastDiagnostic = `标题失配（期望「${job.title}」，实际「${current.rawTitle || '空'}」）`;
         } else if (!companyMatches || !identitySwitched) {
@@ -414,7 +548,7 @@ export class BossAdapter implements SiteAdapter {
       return;
     }
 
-    const detailContainer = queryFirst(document, BOSS_SELECTORS.detailContainer);
+    const detailContainer = this.findDetailContainer();
     if (!detailContainer) {
       return;
     }
@@ -451,13 +585,30 @@ export class BossAdapter implements SiteAdapter {
   async triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult> {
     const preRisk = this.detectRiskSignal();
     if (preRisk) {
-      return { status: 'risk', risk: preRisk };
+      return { status: 'risk', risk: preRisk, clicked: false };
     }
 
-    const detailContainer = queryFirst(document, BOSS_SELECTORS.detailContainer);
+    // Policy 1: Pre-clean any residual greet-success dialog before clicking current job
+    const residualDialogs = this.findVisibleGreetSuccessDialogs();
+    if (residualDialogs.length > 0) {
+      const cleaned = await this.dismissGreetSuccessDialog(signal, residualDialogs);
+      if (signal.aborted) {
+        return { status: 'failed', reason: '操作已中止', clicked: false };
+      }
+      if (!cleaned) {
+        return {
+          status: 'failed',
+          clicked: false,
+          reason: '残留发送成功弹窗关闭失败，已中止本条投递',
+        };
+      }
+    }
+
+    const detailContainer = this.findDetailContainer();
     if (!detailContainer) {
       return {
         status: 'failed',
+        clicked: false,
         reason: `未找到职位详情容器（职位：${job.title}）`,
       };
     }
@@ -466,39 +617,65 @@ export class BossAdapter implements SiteAdapter {
     if (!button) {
       return {
         status: 'failed',
+        clicked: false,
         reason: `未找到「立即沟通」按钮（职位：${job.title}）`,
       };
     }
 
     const beforeText = readText(button);
     if (hasAnyKeyword(beforeText, ALREADY_CHAT_TEXTS)) {
-      return { status: 'already_communicated' };
+      return { status: 'already_communicated', clicked: false };
     }
+
+    const preExistingDialogs = new Set(this.findVisibleGreetSuccessDialogs());
 
     button.click();
 
     const deadline = this.now() + 5000;
     while (this.now() < deadline) {
       if (signal.aborted) {
-        return { status: 'failed', reason: '操作已中止' };
+        return { status: 'failed', clicked: true, reason: '操作已中止' };
       }
 
       const risk = this.detectRiskSignal();
       if (risk) {
-        return { status: 'risk', risk };
+        return { status: 'risk', risk, clicked: true };
       }
 
-      const currentContainer = queryFirst(document, BOSS_SELECTORS.detailContainer);
+      const currentContainer = this.findDetailContainer();
       const latestBtn = currentContainer ? this.findDetailChatButton(currentContainer) : null;
       const latestText = readText(latestBtn);
+
+      const newSuccessDialogs = this.findVisibleGreetSuccessDialogs().filter(
+        (dialog) => !preExistingDialogs.has(dialog),
+      );
+
       if (hasAnyKeyword(latestText, ALREADY_CHAT_TEXTS)) {
-        this.dismissGreetSuccessDialog();
-        return { status: 'applied' };
+        if (newSuccessDialogs.length > 0) {
+          const dismissed = await this.dismissGreetSuccessDialog(signal, newSuccessDialogs);
+          if (!dismissed) {
+            return {
+              status: 'applied',
+              clicked: true,
+              dialogDismissFailed: true,
+              warningReason: DIALOG_DISMISS_FAILED_WARNING,
+            };
+          }
+        }
+        return { status: 'applied', clicked: true };
       }
 
-      if (this.hasGreetSuccessDialog()) {
-        this.dismissGreetSuccessDialog();
-        return { status: 'applied' };
+      if (newSuccessDialogs.length > 0) {
+        const dismissed = await this.dismissGreetSuccessDialog(signal, newSuccessDialogs);
+        if (!dismissed) {
+          return {
+            status: 'applied',
+            clicked: true,
+            dialogDismissFailed: true,
+            warningReason: DIALOG_DISMISS_FAILED_WARNING,
+          };
+        }
+        return { status: 'applied', clicked: true };
       }
 
       await sleepAbortable(200, signal);
@@ -506,12 +683,14 @@ export class BossAdapter implements SiteAdapter {
 
     const postRisk = this.detectRiskSignal();
     if (postRisk) {
-      return { status: 'risk', risk: postRisk };
+      return { status: 'risk', risk: postRisk, clicked: true };
     }
 
+    const timeoutDiag = this.buildApplyTimeoutDiagnostic();
     return {
       status: 'failed',
-      reason: '点击「立即沟通」后未检测到沟通成功状态切换',
+      clicked: true,
+      reason: `点击「立即沟通」后未检测到沟通成功状态切换（${timeoutDiag}）`,
     };
   }
 
@@ -547,25 +726,23 @@ export class BossAdapter implements SiteAdapter {
       }
     }
 
-    const dialogs = queryAllFirstMatch(document, BOSS_SELECTORS.dialogContainers);
+    const dialogs = queryAllUnique(document, BOSS_SELECTORS.dialogContainers);
     for (const dialog of dialogs) {
-      if (!isElementVisible(dialog)) {
+      if (!isDialogContainerVisible(dialog)) {
         continue;
       }
       const text = readText(dialog);
       if (!text) {
         continue;
       }
-      for (const rule of RISK_TEXT_RULES) {
-        const matched = hasAnyKeyword(text, rule.keywords);
-        if (matched) {
-          return {
-            kind: rule.kind,
-            reason: rule.reason,
-            matchedText: matched,
-            detectedAt: this.now(),
-          };
-        }
+      const hit = matchRiskRule(text);
+      if (hit) {
+        return {
+          kind: hit.rule.kind,
+          reason: hit.rule.reason,
+          matchedText: hit.matched,
+          detectedAt: this.now(),
+        };
       }
     }
 
@@ -577,10 +754,14 @@ export class BossAdapter implements SiteAdapter {
     if (queryAllFirstMatch(document, BOSS_SELECTORS.jobCard).length === 0) {
       notes.push('未匹配到职位卡片选择器，请确认位于 Boss 直聘职位列表页或更新 selectors.ts');
     }
-    if (!queryFirst(document, BOSS_SELECTORS.detailContainer)) {
+    if (!this.findDetailContainer()) {
       notes.push('当前未检测到右侧职位详情容器节点');
     }
     return notes;
+  }
+
+  private findDetailContainer(): HTMLElement | null {
+    return queryFirstVisibleContainer(document, BOSS_SELECTORS.detailContainer);
   }
 
   private saveOriginalStyle(el: HTMLElement): void {
@@ -644,45 +825,287 @@ export class BossAdapter implements SiteAdapter {
     texts: readonly string[],
     requireVisible: boolean,
   ): HTMLElement | null {
-    const candidates = Array.from(scope.querySelectorAll<HTMLElement>('a, button'));
+    const candidates = Array.from(
+      scope.querySelectorAll<HTMLElement>(
+        'a, button, [role="button"], [class*="btn"], [class*="chat"]',
+      ),
+    );
+    const matched: HTMLElement[] = [];
+
     for (const el of candidates) {
       if (requireVisible && !isElementVisible(el)) {
         continue;
       }
       const text = readText(el);
-      if (text && hasAnyKeyword(text, texts)) {
-        return el;
+      if (!text || text.length > 24) {
+        continue;
+      }
+      if (hasNormalizedKeyword(text, texts)) {
+        matched.push(el);
       }
     }
-    return null;
-  }
 
-  private hasGreetSuccessDialog(): boolean {
-    const dialogs = queryAllFirstMatch(document, BOSS_SELECTORS.dialogContainers);
-    return dialogs.some(
-      (dialog) =>
-        isElementVisible(dialog) && Boolean(hasAnyKeyword(readText(dialog), GREET_SUCCESS_TEXTS)),
+    if (matched.length === 0) {
+      return null;
+    }
+    // Prefer innermost clickable element over outer wrapper containers
+    const innermost = matched.find(
+      (candidate) => !matched.some((other) => other !== candidate && candidate.contains(other)),
     );
+    return innermost ?? matched[0];
   }
 
-  private dismissGreetSuccessDialog(): void {
-    const dialogs = queryAllFirstMatch(document, BOSS_SELECTORS.dialogContainers);
-    for (const dialog of dialogs) {
-      if (!isElementVisible(dialog)) {
+  private findVisibleGreetSuccessDialogs(): HTMLElement[] {
+    const knownDialogs = queryAllUnique(document, BOSS_SELECTORS.dialogContainers);
+    const matchedKnown: HTMLElement[] = [];
+
+    for (const dialog of knownDialogs) {
+      if (!isDialogContainerVisible(dialog)) {
         continue;
       }
       const text = readText(dialog);
-      if (!hasAnyKeyword(text, GREET_SUCCESS_TEXTS)) {
+      if (isGreetSuccessText(text)) {
+        matchedKnown.push(dialog);
+      }
+    }
+
+    if (matchedKnown.length > 0) {
+      // Keep outermost matching dialog root so nested .dialog-wrap > .greet-boss-dialog is handled once
+      return matchedKnown.filter(
+        (candidate) =>
+          !matchedKnown.some((other) => other !== candidate && other.contains(candidate)),
+      );
+    }
+
+    // Bounded fixed/sticky overlay fallback (never scans full document.body text)
+    if (!document.body) {
+      return [];
+    }
+    const overlayCandidates: HTMLElement[] = [];
+    const allNodes = document.body.querySelectorAll<HTMLElement>('*');
+    for (const el of allNodes) {
+      if (isInsideExtensionHost(el)) {
         continue;
       }
-      // Never dismiss dialogs that contain any risk keywords
-      if (RISK_TEXT_RULES.some((rule) => hasAnyKeyword(text, rule.keywords))) {
+      const style = window.getComputedStyle(el);
+      if (style.position !== 'fixed' && style.position !== 'sticky') {
         continue;
       }
-      const stayBtn =
-        this.findButtonByText(dialog, STAY_ON_PAGE_TEXTS, false) ??
-        queryFirst(dialog, BOSS_SELECTORS.dialogStayButtons);
+      const zIndex = Number.parseInt(style.zIndex, 10);
+      if (!Number.isFinite(zIndex) || zIndex < FALLBACK_OVERLAY_MIN_Z_INDEX) {
+        continue;
+      }
+      if (!isDialogContainerVisible(el)) {
+        continue;
+      }
+      const text = readText(el);
+      if (text.length === 0 || text.length >= FALLBACK_OVERLAY_MAX_TEXT_LEN) {
+        continue;
+      }
+      if (isGreetSuccessText(text)) {
+        overlayCandidates.push(el);
+      }
+    }
+
+    // Keep minimal (innermost) popup container nodes
+    return overlayCandidates.filter(
+      (candidate) =>
+        !overlayCandidates.some((other) => other !== candidate && candidate.contains(other)),
+    );
+  }
+
+  private findStayButtonInDialog(dialog: HTMLElement): HTMLElement | null {
+    const candidates = Array.from(
+      dialog.querySelectorAll<HTMLElement>('a, button, [role="button"], span, div'),
+    );
+
+    const eligible: Array<{ el: HTMLElement; compact: string }> = [];
+    for (const el of candidates) {
+      if (!isElementVisible(el)) {
+        continue;
+      }
+      const text = readText(el);
+      if (!text || text.length > 24) {
+        continue;
+      }
+      const compact = normalizeCompactText(text);
+      // Hard exclusion: NEVER click "继续沟通" (would jump away to chat page)
+      if (compact.includes('继续沟通')) {
+        continue;
+      }
+      if (hasNormalizedKeyword(text, STAY_ON_PAGE_TEXTS)) {
+        eligible.push({ el, compact });
+      }
+    }
+
+    const pickInnermost = (items: Array<{ el: HTMLElement; compact: string }>): HTMLElement | null => {
+      if (items.length === 0) {
+        return null;
+      }
+      const hit = items.find(
+        (item) => !items.some((other) => other.el !== item.el && item.el.contains(other.el)),
+      );
+      return (hit ?? items[0]).el;
+    };
+
+    const exactStay = pickInnermost(eligible.filter((item) => item.compact === '留在此页'));
+    if (exactStay) {
+      return exactStay;
+    }
+
+    const exactKnown = pickInnermost(
+      eligible.filter((item) =>
+        STAY_ON_PAGE_TEXTS.some((kw) => item.compact === normalizeCompactText(kw)),
+      ),
+    );
+    if (exactKnown) {
+      return exactKnown;
+    }
+
+    const partialKnown = pickInnermost(eligible);
+    if (partialKnown) {
+      return partialKnown;
+    }
+
+    const fallbackSelectors = queryAllUnique(dialog, BOSS_SELECTORS.dialogStayButtons);
+    for (const btn of fallbackSelectors) {
+      if (!isElementVisible(btn)) {
+        continue;
+      }
+      const compact = normalizeCompactText(readText(btn));
+      if (compact.includes('继续沟通')) {
+        continue;
+      }
+      return btn;
+    }
+
+    return null;
+  }
+
+  private async dismissGreetSuccessDialog(
+    signal?: AbortSignal,
+    targetDialogs?: HTMLElement[],
+  ): Promise<boolean> {
+    const dialogs = (
+      targetDialogs && targetDialogs.length > 0
+        ? targetDialogs
+        : this.findVisibleGreetSuccessDialogs()
+    ).filter((dialog) => {
+      if (!document.contains(dialog) || !isDialogContainerVisible(dialog)) {
+        return false;
+      }
+      return !matchRiskRule(readText(dialog));
+    });
+
+    if (dialogs.length === 0) {
+      return true;
+    }
+
+    for (const dialog of dialogs) {
+      const stayBtn = this.findStayButtonInDialog(dialog);
       stayBtn?.click();
     }
+
+    const isAllDismissed = () =>
+      dialogs.every((dialog) => !document.contains(dialog) || !isDialogContainerVisible(dialog));
+
+    if (isAllDismissed()) {
+      return true;
+    }
+
+    const deadline = this.now() + DISMISS_POLL_TIMEOUT_MS;
+    while (this.now() < deadline) {
+      if (signal?.aborted) {
+        return isAllDismissed();
+      }
+      await sleepAbortable(DISMISS_POLL_INTERVAL_MS, signal);
+      if (isAllDismissed()) {
+        return true;
+      }
+    }
+
+    return isAllDismissed();
+  }
+
+  private buildMissingChatButtonDiagnostic(container: HTMLElement, rawTitle: string): string {
+    const containerDesc = describeElementBrief(container);
+    const titleSummary = (rawTitle || '空').slice(0, 24);
+    const btnTexts: string[] = [];
+    const seen = new Set<string>();
+
+    const candidates = container.querySelectorAll<HTMLElement>(
+      'a, button, [role="button"], [class*="btn"], [class*="chat"]',
+    );
+    for (const el of candidates) {
+      if (!isElementVisible(el)) {
+        continue;
+      }
+      const text = readText(el);
+      if (!text || text.length > 20 || seen.has(text)) {
+        continue;
+      }
+      seen.add(text);
+      btnTexts.push(text);
+      if (btnTexts.length >= 4) {
+        break;
+      }
+    }
+
+    const btnsDesc = btnTexts.length > 0 ? btnTexts.join('/') : '无';
+    return `未找到可见沟通按钮（容器:${containerDesc}，标题「${titleSummary}」，可见按钮:[${btnsDesc}]）`;
+  }
+
+  private buildApplyTimeoutDiagnostic(): string {
+    const currentContainer = this.findDetailContainer();
+    const latestBtn = currentContainer ? this.findDetailChatButton(currentContainer) : null;
+    const btnText = (readText(latestBtn) || '无').slice(0, 20);
+
+    const summaries: string[] = [];
+    const seenEls = new Set<HTMLElement>();
+
+    const addOverlaySummary = (el: HTMLElement) => {
+      if (seenEls.has(el) || summaries.length >= 3) {
+        return;
+      }
+      seenEls.add(el);
+      const snippet = readText(el).slice(0, 30);
+      summaries.push(`${describeElementBrief(el)}:"${snippet}"`);
+    };
+
+    for (const dialog of queryAllUnique(document, BOSS_SELECTORS.dialogContainers)) {
+      if (isDialogContainerVisible(dialog)) {
+        addOverlaySummary(dialog);
+      }
+    }
+
+    if (summaries.length < 3 && document.body) {
+      const allNodes = document.body.querySelectorAll<HTMLElement>('*');
+      for (const el of allNodes) {
+        if (summaries.length >= 3) {
+          break;
+        }
+        if (isInsideExtensionHost(el) || seenEls.has(el)) {
+          continue;
+        }
+        const style = window.getComputedStyle(el);
+        if (style.position !== 'fixed' && style.position !== 'sticky') {
+          continue;
+        }
+        const zIndex = Number.parseInt(style.zIndex, 10);
+        if (!Number.isFinite(zIndex) || zIndex < FALLBACK_OVERLAY_MIN_Z_INDEX) {
+          continue;
+        }
+        if (!isDialogContainerVisible(el)) {
+          continue;
+        }
+        const text = readText(el);
+        if (text.length > 0 && text.length < FALLBACK_OVERLAY_MAX_TEXT_LEN) {
+          addOverlaySummary(el);
+        }
+      }
+    }
+
+    const overlayDesc = summaries.length > 0 ? summaries.join('; ') : '无可见弹窗';
+    return `详情按钮:「${btnText}」，可见浮层:[${overlayDesc}]`;
   }
 }

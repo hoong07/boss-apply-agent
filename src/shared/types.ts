@@ -13,7 +13,8 @@ export type RiskSignalKind =
   | 'daily_limit'
   | 'login_required'
   | 'abnormal_access'
-  | 'consecutive_failures';
+  | 'consecutive_failures'
+  | 'dialog_dismiss_failed';
 
 export interface RiskSignal {
   kind: RiskSignalKind;
@@ -81,6 +82,9 @@ export interface ApplyActionResult {
   status: 'applied' | 'already_communicated' | 'risk' | 'failed';
   risk?: RiskSignal;
   reason?: string;
+  clicked?: boolean;
+  dialogDismissFailed?: boolean;
+  warningReason?: string;
 }
 
 export interface EngineSnapshot {

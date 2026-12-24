@@ -400,10 +400,19 @@ export class ApplyEngine {
                 return;
               }
               this.emit();
+              if (actionResult.clicked) {
+                const waitedMs = await this.throttler.waitNext(
+                  this.config.minDelayMs,
+                  this.config.maxDelayMs,
+                  signal,
+                );
+                this.pushLog('info', `点击失败后安全节流冷却 ${(waitedMs / 1000).toFixed(1)}s 完成`);
+                this.emit();
+              }
               continue;
             }
 
-            // Confirmed applied
+            // Confirmed applied (always record dedupe & stats first even if dialog dismiss failed)
             await this.appliedRepo.markApplied({
               jobKey: job.jobKey,
               title: job.title,
@@ -420,6 +429,20 @@ export class ApplyEngine {
               `投递成功 (${this.stats.appliedCount}/${this.config.maxApplyCount})：${job.title} · ${job.company}`,
               job.jobKey,
             );
+
+            if (actionResult.dialogDismissFailed) {
+              const warning =
+                actionResult.warningReason ??
+                '消息已发送并已记录去重，但自动关闭「留在此页」弹窗失败，请手动关闭后继续';
+              this.pushLog('warn', warning, job.jobKey);
+              this.enterRiskPause({
+                kind: 'dialog_dismiss_failed',
+                reason: warning,
+                detectedAt: this.now(),
+              });
+              return;
+            }
+
             this.emit();
 
             if (this.stats.appliedCount >= this.config.maxApplyCount) {

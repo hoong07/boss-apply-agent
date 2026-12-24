@@ -442,4 +442,89 @@ describe('ApplyEngine', () => {
       }),
     ).toBe('senior frontend::acme corp');
   });
+
+  it('BUG-4 Policy 2: records appliedCount + appliedRepo dedupe and pauses for manual takeover when dialogDismissFailed=true', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [[makeJob(1), makeJob(2)]];
+    adapter.triggerApplyHandler = async () => ({
+      status: 'applied',
+      clicked: true,
+      dialogDismissFailed: true,
+      warningReason: '消息已发送并已记录去重，但自动关闭「留在此页」弹窗失败，请手动关闭后继续',
+    });
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(),
+    });
+
+    await engine.start({ maxApplyCount: 10 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('paused_risk');
+    expect(snap.activeRisk?.kind).toBe('dialog_dismiss_failed');
+    expect(snap.stats.appliedCount).toBe(1);
+    expect(snap.stats.totalAppliedHistory).toBe(1);
+    expect(await appliedRepo.has('boss:job-1')).toBe(true);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1']);
+    expect(snap.logs.some((log) => log.level === 'warn' && log.message.includes('留在此页'))).toBe(
+      true,
+    );
+
+    // Subsequent run after user closes dialog must skip job-1 via local dedupe
+    adapter.triggerApplyHandler = async () => ({ status: 'applied', clicked: true });
+    await engine.start({ maxApplyCount: 10 });
+    const snap2 = engine.getSnapshot();
+    expect(snap2.status).toBe('completed');
+    expect(snap2.stats.skippedCount).toBe(1);
+    expect(snap2.stats.appliedCount).toBe(1);
+    expect(adapter.triggerApplyCalls).toEqual(['boss:job-1', 'boss:job-2']);
+  });
+
+  it('BUG-4 Policy 3: enforces safety cooldown after a failed click, but skips cooldown when no click occurred', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const adapter = new MockSiteAdapter();
+    const delays: number[] = [];
+
+    adapter.batches = [[makeJob(1), makeJob(2), makeJob(3)]];
+    adapter.triggerApplyHandler = async (job) => {
+      if (job.jobKey === 'boss:job-1') {
+        return { status: 'failed', clicked: true, reason: '状态切换超时' };
+      }
+      if (job.jobKey === 'boss:job-2') {
+        return { status: 'failed', clicked: false, reason: '残留发送成功弹窗关闭失败' };
+      }
+      return { status: 'applied', clicked: true };
+    };
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      throttler: createFastThrottler(delays),
+    });
+
+    await engine.start({
+      maxApplyCount: 5,
+      minDelayMs: 4000,
+      maxDelayMs: 8000,
+      maxConsecutiveFailures: 3,
+    });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.failedCount).toBe(2);
+    expect(snap.stats.appliedCount).toBe(1);
+    // Expected 2 cooldown sleeps: 1 after job-1 (clicked:true failed) + 1 after job-3 (applied).
+    // job-2 (clicked:false failed) must NOT sleep.
+    expect(delays).toHaveLength(2);
+    expect(delays.every((ms) => ms >= MIN_DELAY_FLOOR_MS)).toBe(true);
+  });
 });
