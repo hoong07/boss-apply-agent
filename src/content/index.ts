@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { BossAdapter } from '../adapter/bossAdapter';
 import { ApplyEngine } from '../engine/applyEngine';
 import { SHADOW_HOST_ID, STORAGE_KEYS } from '../shared/constants';
-import type { FilterConfig } from '../shared/filterTypes';
 import { type ExtensionMessage, type ExtensionResponse, sendRuntimeMessage } from '../shared/messages';
 import { AppliedRepo } from '../storage/appliedRepo';
 import { ConfigRepo } from '../storage/configRepo';
@@ -86,9 +85,8 @@ function mountFloatingController(): void {
       if (areaName !== 'local') {
         return;
       }
-      const filterChange = changes[STORAGE_KEYS.FILTER_CONFIG];
-      if (filterChange?.newValue) {
-        engine.applyExternalFilterConfig(filterChange.newValue as FilterConfig);
+      if (STORAGE_KEYS.FILTER_CONFIG in changes) {
+        engine.applyExternalFilterConfig(changes[STORAGE_KEYS.FILTER_CONFIG]?.newValue);
       }
     });
   }

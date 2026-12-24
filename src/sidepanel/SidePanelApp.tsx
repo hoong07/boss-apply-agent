@@ -14,9 +14,17 @@ import {
   type MissingFieldPolicy,
 } from '../shared/filterTypes';
 import type { ExtensionMessage } from '../shared/messages';
-import { FilterConfigRepo, parseKeywordInputText } from '../storage/filterConfigRepo';
+import {
+  FilterConfigRepo,
+  normalizeFilterConfig,
+  parseKeywordInputText,
+} from '../storage/filterConfigRepo';
 import { importFilterConfig, serializeFilterConfig } from '../storage/filterImportExport';
-import { createEmptyFilterStats, FilterStatsRepo } from '../storage/filterStatsRepo';
+import {
+  createEmptyFilterStats,
+  FilterStatsRepo,
+  normalizeFilterStats,
+} from '../storage/filterStatsRepo';
 import { createDefaultStorageAdapter } from '../storage/storageAdapter';
 
 type TabKey = 'rules' | 'stats' | 'io' | 'ai';
@@ -96,13 +104,13 @@ export function SidePanelApp() {
         if (areaName !== 'local') {
           return;
         }
-        if (changes[STORAGE_KEYS.FILTER_CONFIG]?.newValue) {
-          const next = changes[STORAGE_KEYS.FILTER_CONFIG].newValue as FilterConfig;
+        if (STORAGE_KEYS.FILTER_CONFIG in changes) {
+          const next = normalizeFilterConfig(changes[STORAGE_KEYS.FILTER_CONFIG]?.newValue);
           setFilterConfig(next);
           syncDraftsFromConfig(next);
         }
-        if (changes[STORAGE_KEYS.FILTER_STATS]?.newValue) {
-          setFilterStats(changes[STORAGE_KEYS.FILTER_STATS].newValue as FilterStats);
+        if (STORAGE_KEYS.FILTER_STATS in changes) {
+          setFilterStats(normalizeFilterStats(changes[STORAGE_KEYS.FILTER_STATS]?.newValue));
         }
       };
       chrome.storage.onChanged.addListener(listener);

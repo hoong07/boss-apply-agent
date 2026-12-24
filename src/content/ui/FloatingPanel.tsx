@@ -55,9 +55,6 @@ export function FloatingPanel({
     isDragging,
     wrapperStyle,
     handlePointerDown,
-    handlePointerMove,
-    handlePointerUp,
-    handlePointerCancel,
     consumeDragClick,
     resetPosition,
   } = useDraggablePosition({
@@ -190,9 +187,6 @@ export function FloatingPanel({
           type="button"
           className={`baa-capsule baa-tone-${statusInfo.tone} ${isDragging ? 'baa-dragging' : ''}`}
           onPointerDown={(e) => handlePointerDown(e)}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
           onClick={() => {
             if (consumeDragClick()) {
               return;
@@ -219,9 +213,6 @@ export function FloatingPanel({
         <header
           className={`baa-header baa-drag-handle ${isDragging ? 'baa-dragging' : ''}`}
           onPointerDown={(e) => handlePointerDown(e, { ignoreInteractive: true })}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
           title="按住头部可自由拖动悬浮窗位置"
         >
           <div className="baa-header-top">
@@ -263,8 +254,11 @@ export function FloatingPanel({
         </header>
 
         <div className="baa-filter-bar">
-          <div className="baa-filter-bar-text">
-            自动筛选：{snapshot.filterConfig.enabled ? '开' : '关'} · 已启用 {enabledRuleCount} 条规则 · 点工具栏图标配规则
+          <div className="baa-filter-bar-info">
+            <div className="baa-filter-bar-title">
+              自动筛选：{snapshot.filterConfig.enabled ? '开' : '关'} · 已启用 {enabledRuleCount} 条规则
+            </div>
+            <div className="baa-filter-bar-desc">点击浏览器工具栏图标配置规则</div>
           </div>
           <button
             type="button"

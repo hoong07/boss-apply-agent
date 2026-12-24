@@ -614,4 +614,31 @@ describe('ApplyEngine', () => {
     expect(persistedStats.cardFilteredCount).toBe(1);
     expect(persistedStats.detailFilteredCount).toBe(1);
   });
+
+  it('resets filterConfig to default disabled state and clears filtered marks when applyExternalFilterConfig receives undefined', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const filterConfigRepo = new FilterConfigRepo(storage);
+    const adapter = new MockSiteAdapter();
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      filterConfigRepo,
+    });
+
+    await engine.updateFilterConfig({
+      enabled: true,
+      companyBlacklist: { enabled: true, matchMode: 'contains', companies: ['外包'] },
+    });
+    expect(engine.getSnapshot().filterConfig.enabled).toBe(true);
+
+    engine.applyExternalFilterConfig(undefined);
+    const snap = engine.getSnapshot();
+    expect(snap.filterConfig.enabled).toBe(false);
+    expect(snap.filterConfig.companyBlacklist.companies).toEqual([]);
+    expect(adapter.clearFilteredMarksCalls).toBe(1);
+  });
 });

@@ -53,79 +53,94 @@ function normalizeThreshold(value: unknown): number | null {
   return null;
 }
 
-export function normalizeFilterConfig(input?: Partial<FilterConfig>): FilterConfig {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> {
+  return isPlainObject(value) ? value : {};
+}
+
+export function normalizeFilterConfig(input?: unknown): FilterConfig {
+  const root = asPlainObject(input);
+  const companyBlacklist = asPlainObject(root.companyBlacklist);
+  const titleKeywords = asPlainObject(root.titleKeywords);
+  const salary = asPlainObject(root.salary);
+  const hrActivity = asPlainObject(root.hrActivity);
+  const jdKeywords = asPlainObject(root.jdKeywords);
+  const cardBadge = asPlainObject(root.cardBadge);
+
   const defaultMissingFieldPolicy: MissingFieldPolicy =
-    input?.defaultMissingFieldPolicy === 'skip' ? 'skip' : 'allow';
+    root.defaultMissingFieldPolicy === 'skip' ? 'skip' : 'allow';
 
   const companyMatchMode: CompanyMatchMode =
-    input?.companyBlacklist?.matchMode === 'exact' ? 'exact' : 'contains';
+    companyBlacklist.matchMode === 'exact' ? 'exact' : 'contains';
 
   const salaryCompareMode: SalaryRangeCompareMode =
-    input?.salary?.rangeCompareMode === 'min_gte_min' ? 'min_gte_min' : 'max_gte_min';
+    salary.rangeCompareMode === 'min_gte_min' ? 'min_gte_min' : 'max_gte_min';
 
   const maxAllowedLevel: HrActivityLevel = HR_ACTIVITY_LEVELS.includes(
-    input?.hrActivity?.maxAllowedLevel as HrActivityLevel,
+    hrActivity.maxAllowedLevel as HrActivityLevel,
   )
-    ? (input!.hrActivity!.maxAllowedLevel as HrActivityLevel)
+    ? (hrActivity.maxAllowedLevel as HrActivityLevel)
     : DEFAULT_FILTER_CONFIG.hrActivity.maxAllowedLevel;
 
-  const jdIncludeMode: JdIncludeMode =
-    input?.jdKeywords?.includeMode === 'all' ? 'all' : 'any';
+  const jdIncludeMode: JdIncludeMode = jdKeywords.includeMode === 'all' ? 'all' : 'any';
 
   return {
     schemaVersion: 1,
-    enabled: typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_FILTER_CONFIG.enabled,
+    enabled: typeof root.enabled === 'boolean' ? root.enabled : DEFAULT_FILTER_CONFIG.enabled,
     defaultMissingFieldPolicy,
     companyBlacklist: {
       enabled:
-        typeof input?.companyBlacklist?.enabled === 'boolean'
-          ? input.companyBlacklist.enabled
+        typeof companyBlacklist.enabled === 'boolean'
+          ? companyBlacklist.enabled
           : DEFAULT_FILTER_CONFIG.companyBlacklist.enabled,
       matchMode: companyMatchMode,
-      companies: dedupeStringList(input?.companyBlacklist?.companies),
-      missingFieldPolicy: normalizeMissingPolicy(input?.companyBlacklist?.missingFieldPolicy),
+      companies: dedupeStringList(companyBlacklist.companies as readonly string[] | undefined),
+      missingFieldPolicy: normalizeMissingPolicy(companyBlacklist.missingFieldPolicy),
     },
     titleKeywords: {
       enabled:
-        typeof input?.titleKeywords?.enabled === 'boolean'
-          ? input.titleKeywords.enabled
+        typeof titleKeywords.enabled === 'boolean'
+          ? titleKeywords.enabled
           : DEFAULT_FILTER_CONFIG.titleKeywords.enabled,
-      exclude: dedupeStringList(input?.titleKeywords?.exclude),
-      include: dedupeStringList(input?.titleKeywords?.include),
-      missingFieldPolicy: normalizeMissingPolicy(input?.titleKeywords?.missingFieldPolicy),
+      exclude: dedupeStringList(titleKeywords.exclude as readonly string[] | undefined),
+      include: dedupeStringList(titleKeywords.include as readonly string[] | undefined),
+      missingFieldPolicy: normalizeMissingPolicy(titleKeywords.missingFieldPolicy),
     },
     salary: {
       enabled:
-        typeof input?.salary?.enabled === 'boolean'
-          ? input.salary.enabled
+        typeof salary.enabled === 'boolean'
+          ? salary.enabled
           : DEFAULT_FILTER_CONFIG.salary.enabled,
-      minDailyYuan: normalizeThreshold(input?.salary?.minDailyYuan),
-      minMonthlyK: normalizeThreshold(input?.salary?.minMonthlyK),
+      minDailyYuan: normalizeThreshold(salary.minDailyYuan),
+      minMonthlyK: normalizeThreshold(salary.minMonthlyK),
       rangeCompareMode: salaryCompareMode,
-      missingFieldPolicy: normalizeMissingPolicy(input?.salary?.missingFieldPolicy),
+      missingFieldPolicy: normalizeMissingPolicy(salary.missingFieldPolicy),
     },
     hrActivity: {
       enabled:
-        typeof input?.hrActivity?.enabled === 'boolean'
-          ? input.hrActivity.enabled
+        typeof hrActivity.enabled === 'boolean'
+          ? hrActivity.enabled
           : DEFAULT_FILTER_CONFIG.hrActivity.enabled,
       maxAllowedLevel,
-      missingFieldPolicy: normalizeMissingPolicy(input?.hrActivity?.missingFieldPolicy),
+      missingFieldPolicy: normalizeMissingPolicy(hrActivity.missingFieldPolicy),
     },
     jdKeywords: {
       enabled:
-        typeof input?.jdKeywords?.enabled === 'boolean'
-          ? input.jdKeywords.enabled
+        typeof jdKeywords.enabled === 'boolean'
+          ? jdKeywords.enabled
           : DEFAULT_FILTER_CONFIG.jdKeywords.enabled,
-      exclude: dedupeStringList(input?.jdKeywords?.exclude),
-      include: dedupeStringList(input?.jdKeywords?.include),
+      exclude: dedupeStringList(jdKeywords.exclude as readonly string[] | undefined),
+      include: dedupeStringList(jdKeywords.include as readonly string[] | undefined),
       includeMode: jdIncludeMode,
-      missingFieldPolicy: normalizeMissingPolicy(input?.jdKeywords?.missingFieldPolicy),
+      missingFieldPolicy: normalizeMissingPolicy(jdKeywords.missingFieldPolicy),
     },
     cardBadge: {
       enabled:
-        typeof input?.cardBadge?.enabled === 'boolean'
-          ? input.cardBadge.enabled
+        typeof cardBadge.enabled === 'boolean'
+          ? cardBadge.enabled
           : DEFAULT_FILTER_CONFIG.cardBadge.enabled,
     },
   };

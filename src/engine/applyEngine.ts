@@ -172,7 +172,7 @@ export class ApplyEngine {
     return normalizeFilterConfig(this.filterConfig);
   }
 
-  applyExternalFilterConfig(nextConfig: FilterConfig): void {
+  applyExternalFilterConfig(nextConfig: unknown): void {
     this.filterConfig = normalizeFilterConfig(nextConfig);
     if (!this.filterConfig.enabled || !this.filterConfig.cardBadge.enabled) {
       this.adapter.clearFilteredMarks();

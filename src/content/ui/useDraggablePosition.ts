@@ -1,4 +1,11 @@
-import { type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { PanelPosition } from '../../shared/filterTypes';
 import {
   clampPanelPosition,
@@ -53,12 +60,48 @@ export function useDraggablePosition({
   const [isDragging, setIsDragging] = useState(false);
 
   const positionRef = useRef<PanelPosition | null>(null);
+  const expandedRef = useRef(expanded);
   const dragStateRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
+  const windowCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     positionRef.current = position;
   }, [position]);
+
+  useEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+
+  const cleanupDragSession = useCallback((saveIfDragged: boolean) => {
+    if (windowCleanupRef.current) {
+      windowCleanupRef.current();
+      windowCleanupRef.current = null;
+    }
+
+    const state = dragStateRef.current;
+    if (!state) {
+      return;
+    }
+
+    if (typeof state.target.releasePointerCapture === 'function') {
+      try {
+        if (state.target.hasPointerCapture?.(state.pointerId)) {
+          state.target.releasePointerCapture(state.pointerId);
+        }
+      } catch {
+        // Ignore synthetic pointer capture release errors
+      }
+    }
+
+    const didDrag = state.dragging;
+    dragStateRef.current = null;
+    setIsDragging(false);
+
+    if (saveIfDragged && didDrag && positionRef.current && positionRepo) {
+      void positionRepo.save(positionRef.current);
+    }
+  }, [positionRepo]);
 
   // Restore saved position clamped to current viewport
   useEffect(() => {
@@ -72,7 +115,7 @@ export function useDraggablePosition({
       }
       const clamped = clampPanelPosition(
         saved,
-        measureElement(containerRef.current, expanded),
+        measureElement(containerRef.current, expandedRef.current),
         getViewportSize(),
         PANEL_SAFE_MARGIN,
       );
@@ -82,11 +125,15 @@ export function useDraggablePosition({
     return () => {
       cancelled = true;
     };
-  }, [positionRepo]);
+  }, [positionRepo, containerRef]);
 
-  // Re-clamp when expanding/collapsing or changing visibility
+  // Re-clamp when expanding/collapsing or changing visibility; cancel active drag if hidden
   useEffect(() => {
-    if (!visible || !positionRef.current) {
+    if (!visible) {
+      cleanupDragSession(false);
+      return;
+    }
+    if (!positionRef.current) {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
@@ -103,7 +150,7 @@ export function useDraggablePosition({
       setPosition(clamped);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [expanded, visible, containerRef]);
+  }, [expanded, visible, containerRef, cleanupDragSession]);
 
   // Re-clamp on browser window resize
   useEffect(() => {
@@ -113,7 +160,7 @@ export function useDraggablePosition({
       }
       const clamped = clampPanelPosition(
         positionRef.current,
-        measureElement(containerRef.current, expanded),
+        measureElement(containerRef.current, expandedRef.current),
         getViewportSize(),
         PANEL_SAFE_MARGIN,
       );
@@ -122,7 +169,14 @@ export function useDraggablePosition({
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [expanded, containerRef]);
+  }, [containerRef]);
+
+  // Always detach window listeners & reset drag state on unmount
+  useEffect(() => {
+    return () => {
+      cleanupDragSession(false);
+    };
+  }, [cleanupDragSession]);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>, options?: { ignoreInteractive?: boolean }) => {
@@ -130,7 +184,7 @@ export function useDraggablePosition({
         return;
       }
       if (options?.ignoreInteractive) {
-        const target = event.target as HTMLElement | null;
+        const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('button, input, select, textarea, a, [role="switch"]')) {
           return;
         }
@@ -141,12 +195,18 @@ export function useDraggablePosition({
         return;
       }
 
+      // Prevent native text selection / drag-and-drop during the initial <4px movement
+      event.preventDefault();
+
+      cleanupDragSession(false);
+
       const rect = el.getBoundingClientRect();
       const targetEl = event.currentTarget;
+      const pointerId = event.pointerId;
       suppressClickRef.current = false;
 
       dragStateRef.current = {
-        pointerId: event.pointerId,
+        pointerId,
         startX: event.clientX,
         startY: event.clientY,
         originLeft: rect.left,
@@ -155,84 +215,87 @@ export function useDraggablePosition({
         target: targetEl,
       };
 
-      if (typeof targetEl.setPointerCapture === 'function') {
-        try {
-          targetEl.setPointerCapture(event.pointerId);
-        } catch {
-          // Ignore environments where synthetic pointer capture is unavailable
-        }
-      }
-    },
-    [containerRef],
-  );
-
-  const handlePointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLElement>) => {
-      const state = dragStateRef.current;
-      if (!state || state.pointerId !== event.pointerId) {
-        return;
-      }
-
-      const dx = event.clientX - state.startX;
-      const dy = event.clientY - state.startY;
-
-      if (!state.dragging) {
-        if (!isDragGesture(dx, dy, DRAG_THRESHOLD_PX)) {
+      const onWindowPointerMove = (moveEvent: PointerEvent) => {
+        const state = dragStateRef.current;
+        if (!state || state.pointerId !== moveEvent.pointerId) {
           return;
         }
-        state.dragging = true;
-        suppressClickRef.current = true;
-        setIsDragging(true);
-      }
 
-      event.preventDefault();
-      event.stopPropagation();
+        const dx = moveEvent.clientX - state.startX;
+        const dy = moveEvent.clientY - state.startY;
 
-      const clamped = clampPanelPosition(
-        {
-          left: state.originLeft + dx,
-          top: state.originTop + dy,
-        },
-        measureElement(containerRef.current, expanded),
-        getViewportSize(),
-        PANEL_SAFE_MARGIN,
-      );
-      positionRef.current = clamped;
-      setPosition(clamped);
-    },
-    [containerRef, expanded],
-  );
-
-  const finishDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>) => {
-      const state = dragStateRef.current;
-      if (!state || state.pointerId !== event.pointerId) {
-        return;
-      }
-
-      if (typeof state.target.releasePointerCapture === 'function') {
-        try {
-          if (state.target.hasPointerCapture?.(event.pointerId)) {
-            state.target.releasePointerCapture(event.pointerId);
+        if (!state.dragging) {
+          if (!isDragGesture(dx, dy, DRAG_THRESHOLD_PX)) {
+            return;
           }
-        } catch {
-          // Ignore synthetic pointer capture errors
+          state.dragging = true;
+          suppressClickRef.current = true;
+          setIsDragging(true);
         }
-      }
 
-      const didDrag = state.dragging;
-      dragStateRef.current = null;
-      setIsDragging(false);
+        moveEvent.preventDefault();
+        moveEvent.stopPropagation();
 
-      if (didDrag) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (positionRef.current && positionRepo) {
-          void positionRepo.save(positionRef.current);
+        const clamped = clampPanelPosition(
+          {
+            left: state.originLeft + dx,
+            top: state.originTop + dy,
+          },
+          measureElement(containerRef.current, expandedRef.current),
+          getViewportSize(),
+          PANEL_SAFE_MARGIN,
+        );
+        positionRef.current = clamped;
+        setPosition(clamped);
+      };
+
+      const onWindowPointerUp = (upEvent: PointerEvent) => {
+        const state = dragStateRef.current;
+        if (!state || state.pointerId !== upEvent.pointerId) {
+          return;
+        }
+        const didDrag = state.dragging;
+        cleanupDragSession(true);
+        if (didDrag) {
+          upEvent.preventDefault();
+          upEvent.stopPropagation();
+        }
+      };
+
+      const onWindowPointerCancel = (cancelEvent: PointerEvent) => {
+        const state = dragStateRef.current;
+        if (!state || state.pointerId !== cancelEvent.pointerId) {
+          return;
+        }
+        cleanupDragSession(false);
+      };
+
+      const onWindowBlur = () => {
+        cleanupDragSession(false);
+      };
+
+      window.addEventListener('pointermove', onWindowPointerMove);
+      window.addEventListener('pointerup', onWindowPointerUp);
+      window.addEventListener('pointercancel', onWindowPointerCancel);
+      window.addEventListener('blur', onWindowBlur);
+
+      windowCleanupRef.current = () => {
+        window.removeEventListener('pointermove', onWindowPointerMove);
+        window.removeEventListener('pointerup', onWindowPointerUp);
+        window.removeEventListener('pointercancel', onWindowPointerCancel);
+        window.removeEventListener('blur', onWindowBlur);
+      };
+
+      // Optional capture enhancement for dragging beyond the browser viewport; window listeners act as primary fallback
+      if (typeof targetEl.setPointerCapture === 'function') {
+        try {
+          targetEl.setPointerCapture(pointerId);
+        } catch {
+          // Safe to ignore: window-level pointer listeners handle movement & release
         }
       }
     },
-    [positionRepo],
+    [containerRef, cleanupDragSession],
   );
 
   const consumeDragClick = useCallback(() => {
@@ -244,12 +307,13 @@ export function useDraggablePosition({
   }, []);
 
   const resetPosition = useCallback(async () => {
+    cleanupDragSession(false);
     positionRef.current = null;
     setPosition(null);
     if (positionRepo) {
       await positionRepo.clear();
     }
-  }, [positionRepo]);
+  }, [positionRepo, cleanupDragSession]);
 
   const wrapperStyle = position
     ? {
@@ -276,9 +340,6 @@ export function useDraggablePosition({
     isDragging,
     wrapperStyle,
     handlePointerDown,
-    handlePointerMove,
-    handlePointerUp: finishDrag,
-    handlePointerCancel: finishDrag,
     consumeDragClick,
     resetPosition,
   };

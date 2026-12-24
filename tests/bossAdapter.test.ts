@@ -772,8 +772,12 @@ describe('BossAdapter', () => {
     expect(ctx.description).toContain('React 与 TypeScript');
   });
 
-  it('Phase 2: marks filtered card with badge and lowered opacity (never display:none) and restores original style on clear', () => {
+  it('Phase 2: marks filtered card with bottom flow bar (never display:none, never mutates block card position), prevents duplicates & scan pollution, and restores original style on clear', () => {
     const card = createJobCard({ jid: 'p2-badge', title: '外包前端', company: '外包公司' });
+    const salary = document.createElement('span');
+    salary.className = 'salary';
+    salary.textContent = '200-220元/天';
+    card.appendChild(salary);
     card.style.setProperty('opacity', '0.9');
     card.style.setProperty('position', 'static');
     document.body.appendChild(card);
@@ -784,12 +788,91 @@ describe('BossAdapter', () => {
     adapter.markCardFiltered(job, '黑名单');
     expect(card.style.getPropertyValue('display')).not.toBe('none');
     expect(card.style.getPropertyValue('opacity')).toBe('0.55');
-    const badge = card.querySelector('[data-baa-filter-badge="1"]');
-    expect(badge?.textContent).toBe('已过滤 · 黑名单');
+    // Regular block card MUST keep its original position untouched
+    expect(card.style.getPropertyValue('position')).toBe('static');
+
+    const badge = card.querySelector<HTMLElement>('[data-baa-filter-badge="1"]')!;
+    expect(badge).not.toBeNull();
+    expect(badge.tagName).toBe('DIV');
+    expect(badge.style.getPropertyValue('position')).not.toBe('absolute');
+    expect(card.lastElementChild).toBe(badge);
+    expect(badge.textContent).toBe('已过滤 · 黑名单');
+
+    // Repeat call updates text without inserting duplicate nodes
+    adapter.markCardFiltered(job, 'HR不活跃');
+    expect(card.querySelectorAll('[data-baa-filter-badge="1"]')).toHaveLength(1);
+    expect(badge.textContent).toBe('已过滤 · HR不活跃');
+
+    // Rescan is not polluted by badge text
+    const [rescanned] = adapter.scanVisibleJobs();
+    expect(rescanned.title).toBe('外包前端');
+    expect(rescanned.company).toBe('外包公司');
+    expect(rescanned.salary).toBe('200-220元/天');
 
     adapter.clearFilteredMarks();
     expect(card.querySelector('[data-baa-filter-badge="1"]')).toBeNull();
     expect(card.style.getPropertyValue('opacity')).toBe('0.9');
     expect(card.style.getPropertyValue('position')).toBe('static');
+  });
+
+  it('BUG-P2-1 flex fallbacks: handles row+wrap, row+nowrap with vertical column, and row+nowrap absolute fallback with lossless position restore', () => {
+    // 1. flex-direction: row; flex-wrap: wrap -> full-width wrapped bottom row, card position untouched
+    const wrapCard = createJobCard({ jid: 'flex-wrap', title: '前端 A', company: '公司 A' });
+    wrapCard.style.display = 'flex';
+    wrapCard.style.flexDirection = 'row';
+    wrapCard.style.flexWrap = 'wrap';
+    document.body.appendChild(wrapCard);
+
+    // 2. flex-direction: row; flex-wrap: nowrap with vertical .job-card-left -> inserted into vertical column
+    const nowrapColCard = createJobCard({ jid: 'flex-nowrap-col', title: '前端 B', company: '公司 B' });
+    nowrapColCard.style.display = 'flex';
+    nowrapColCard.style.flexDirection = 'row';
+    nowrapColCard.style.flexWrap = 'nowrap';
+    const leftCol = nowrapColCard.querySelector<HTMLElement>('.job-card-left')!;
+    leftCol.style.display = 'block';
+    document.body.appendChild(nowrapColCard);
+
+    // 3. flex-direction: row; flex-wrap: nowrap with NO safe vertical column -> absolute top-left fallback + restores card position
+    const nowrapBareCard = document.createElement('li');
+    nowrapBareCard.className = 'job-card-wrapper';
+    nowrapBareCard.setAttribute('data-jid', 'flex-nowrap-bare');
+    nowrapBareCard.style.display = 'flex';
+    nowrapBareCard.style.flexDirection = 'row';
+    nowrapBareCard.style.flexWrap = 'nowrap';
+    nowrapBareCard.style.setProperty('position', 'static');
+    const bareTitle = document.createElement('span');
+    bareTitle.className = 'job-name';
+    bareTitle.textContent = '前端 C';
+    const bareCompany = document.createElement('span');
+    bareCompany.className = 'company-name';
+    bareCompany.textContent = '公司 C';
+    nowrapBareCard.append(bareTitle, bareCompany);
+    document.body.appendChild(nowrapBareCard);
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+
+    adapter.markCardFiltered(jobs[0], '薪资过低');
+    const wrapBadge = wrapCard.querySelector<HTMLElement>('[data-baa-filter-badge="1"]')!;
+    expect(wrapBadge.style.getPropertyValue('flex')).toBe('0 0 100%');
+    expect(wrapBadge.style.getPropertyValue('width')).toBe('100%');
+    expect(wrapCard.style.getPropertyValue('position')).toBe('');
+
+    adapter.markCardFiltered(jobs[1], '黑名单');
+    const colBadge = nowrapColCard.querySelector<HTMLElement>('[data-baa-filter-badge="1"]')!;
+    expect(colBadge.parentElement).toBe(leftCol);
+    expect(colBadge.style.getPropertyValue('position')).not.toBe('absolute');
+    expect(nowrapColCard.style.getPropertyValue('position')).toBe('');
+
+    adapter.markCardFiltered(jobs[2], '标题排除');
+    const bareBadge = nowrapBareCard.querySelector<HTMLElement>('[data-baa-filter-badge="1"]')!;
+    expect(bareBadge.style.getPropertyValue('position')).toBe('absolute');
+    expect(bareBadge.style.getPropertyValue('top')).toBe('4px');
+    expect(bareBadge.style.getPropertyValue('left')).toBe('8px');
+    expect(nowrapBareCard.style.getPropertyValue('position')).toBe('relative');
+
+    adapter.clearFilteredMarks();
+    expect(nowrapBareCard.style.getPropertyValue('position')).toBe('static');
+    expect(document.querySelectorAll('[data-baa-filter-badge="1"]')).toHaveLength(0);
   });
 });

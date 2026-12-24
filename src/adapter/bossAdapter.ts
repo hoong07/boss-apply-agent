@@ -29,7 +29,7 @@ interface SavedHighlightStyle {
 
 interface SavedFilteredStyle {
   opacity: [string, string];
-  position: [string, string];
+  position?: [string, string];
 }
 
 const FILTER_BADGE_ATTR = 'data-baa-filter-badge';
@@ -637,52 +637,121 @@ export class BossAdapter implements SiteAdapter {
       return;
     }
 
-    if (!this.originalFilteredStyles.has(card)) {
-      this.originalFilteredStyles.set(card, {
-        opacity: [card.style.getPropertyValue('opacity'), card.style.getPropertyPriority('opacity')],
-        position: [
-          card.style.getPropertyValue('position'),
-          card.style.getPropertyPriority('position'),
-        ],
-      });
-    }
+    const saved = this.originalFilteredStyles.get(card) ?? {
+      opacity: [card.style.getPropertyValue('opacity'), card.style.getPropertyPriority('opacity')],
+    };
 
     // Light visual hint only — NEVER hide card with display: none
     card.style.setProperty('opacity', '0.55');
-    if (window.getComputedStyle(card).position === 'static') {
-      card.style.setProperty('position', 'relative');
-    }
 
     let badge = card.querySelector<HTMLElement>(`[${FILTER_BADGE_ATTR}="1"]`);
     if (!badge) {
-      badge = document.createElement('span');
+      badge = document.createElement('div');
       badge.setAttribute(FILTER_BADGE_ATTR, '1');
-      badge.style.setProperty('position', 'absolute');
-      badge.style.setProperty('top', '6px');
-      badge.style.setProperty('right', '8px');
-      badge.style.setProperty('z-index', '2');
-      badge.style.setProperty('padding', '2px 7px');
-      badge.style.setProperty('border-radius', '999px');
+      badge.style.setProperty('display', 'flex');
+      badge.style.setProperty('align-items', 'center');
+      badge.style.setProperty('max-width', '100%');
+      badge.style.setProperty('box-sizing', 'border-box');
+      badge.style.setProperty('margin-top', '8px');
+      badge.style.setProperty('padding', '3px 8px');
+      badge.style.setProperty('border-radius', '6px');
       badge.style.setProperty('font-size', '11px');
       badge.style.setProperty('font-weight', '600');
-      badge.style.setProperty('line-height', '1.3');
+      badge.style.setProperty('line-height', '1.35');
       badge.style.setProperty('background', '#fef3c7');
-      badge.style.setProperty('color', '#92400e');
-      badge.style.setProperty('border', '1px solid #fcd34d');
+      badge.style.setProperty('color', '#78350f');
+      badge.style.setProperty('border', '1px solid #f59e0b');
       badge.style.setProperty('pointer-events', 'none');
+      badge.style.setProperty('overflow', 'hidden');
+      badge.style.setProperty('text-overflow', 'ellipsis');
       badge.style.setProperty('white-space', 'nowrap');
-      card.appendChild(badge);
+
+      const cardStyle = window.getComputedStyle(card);
+      const isHorizontalFlex =
+        (cardStyle.display === 'flex' || cardStyle.display === 'inline-flex') &&
+        cardStyle.flexDirection.startsWith('row');
+
+      if (isHorizontalFlex) {
+        if (cardStyle.flexWrap === 'wrap') {
+          badge.style.setProperty('flex', '0 0 100%');
+          badge.style.setProperty('width', '100%');
+          card.appendChild(badge);
+        } else {
+          const verticalColumn = this.findVerticalColumnInCard(card);
+          if (verticalColumn) {
+            verticalColumn.appendChild(badge);
+          } else {
+            if (!saved.position) {
+              saved.position = [
+                card.style.getPropertyValue('position'),
+                card.style.getPropertyPriority('position'),
+              ];
+            }
+            if (cardStyle.position === 'static') {
+              card.style.setProperty('position', 'relative');
+            }
+            badge.style.setProperty('position', 'absolute');
+            badge.style.setProperty('top', '4px');
+            badge.style.setProperty('left', '8px');
+            badge.style.setProperty('z-index', '2');
+            badge.style.setProperty('margin-top', '0');
+            badge.style.setProperty('max-width', 'calc(100% - 16px)');
+            card.appendChild(badge);
+          }
+        }
+      } else {
+        card.appendChild(badge);
+      }
     }
 
+    this.originalFilteredStyles.set(card, saved);
     const cleanReason = (shortReason || '已拦截').slice(0, 18);
     badge.textContent = `已过滤 · ${cleanReason}`;
     this.filteredCards.add(card);
   }
 
+  private findVerticalColumnInCard(card: HTMLElement): HTMLElement | null {
+    const preferred = card.querySelector<HTMLElement>('.job-card-left');
+    if (preferred && this.isSafeVerticalContainer(preferred)) {
+      return preferred;
+    }
+
+    for (const child of Array.from(card.children)) {
+      if (!(child instanceof HTMLElement)) {
+        continue;
+      }
+      if (child.getAttribute(FILTER_BADGE_ATTR) === '1') {
+        continue;
+      }
+      if (this.isSafeVerticalContainer(child)) {
+        return child;
+      }
+    }
+
+    return null;
+  }
+
+  private isSafeVerticalContainer(el: HTMLElement): boolean {
+    if (
+      el.matches(
+        '.job-name, .salary, .job-salary, .company-name, button, [class*="btn"], [class*="chat"]',
+      )
+    ) {
+      return false;
+    }
+    const style = window.getComputedStyle(el);
+    const isRowFlex =
+      (style.display === 'flex' || style.display === 'inline-flex') &&
+      style.flexDirection.startsWith('row');
+    return !isRowFlex;
+  }
+
   clearFilteredMarks(): void {
     for (const card of this.filteredCards) {
-      const badge = card.querySelector(`[${FILTER_BADGE_ATTR}="1"]`);
-      badge?.remove();
+      const badges = card.querySelectorAll(`[${FILTER_BADGE_ATTR}="1"]`);
+      for (const badge of badges) {
+        badge.remove();
+      }
 
       const saved = this.originalFilteredStyles.get(card);
       if (saved) {
@@ -694,11 +763,12 @@ export class BossAdapter implements SiteAdapter {
           }
         };
         restoreProp('opacity', saved.opacity);
-        restoreProp('position', saved.position);
+        if (saved.position) {
+          restoreProp('position', saved.position);
+        }
         this.originalFilteredStyles.delete(card);
       } else {
         card.style.removeProperty('opacity');
-        card.style.removeProperty('position');
       }
     }
     this.filteredCards.clear();
