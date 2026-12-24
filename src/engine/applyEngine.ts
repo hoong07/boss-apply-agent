@@ -439,6 +439,10 @@ export class ApplyEngine {
             continue;
           }
 
+          if (detailResult.notice) {
+            this.pushLog('info', detailResult.notice, job.jobKey);
+          }
+
           if (detailResult.alreadyCommunicated) {
             this.adapter.highlightJobCard(job, 'clear');
             this.adapter.highlightDetailChatButton('clear');

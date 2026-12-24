@@ -641,4 +641,54 @@ describe('ApplyEngine', () => {
     expect(snap.filterConfig.companyBlacklist.companies).toEqual([]);
     expect(adapter.clearFilteredMarksCalls).toBe(1);
   });
+
+  it('BUG-5 #7: handles 3 consecutive agency/subsidiary mismatch jobs (interleaved with Stage 2 filter skip) with info notice logs and never trips circuit breaker', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const filterConfigRepo = new FilterConfigRepo(storage);
+
+    await filterConfigRepo.save({
+      enabled: true,
+      hrActivity: { enabled: true, maxAllowedLevel: 'within_3_days' },
+    });
+
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [
+      [
+        makeJob(1, { company: '至顶科技' }),
+        makeJob(2, { company: '品牌B' }),
+        makeJob(3, { company: '品牌C' }),
+        makeJob(4, { company: '品牌D' }),
+      ],
+    ];
+    adapter.openDetailHandler = async (job) => ({
+      matched: true,
+      alreadyCommunicated: false,
+      notice: `详情匹配提示（已由职位 ID 确认代招/主体差异）：左卡「${job.company}」vs 右侧「代招机构 · 招聘经理」`,
+    });
+    // Interleave Stage 2 skip on job-2
+    adapter.detailContextMap.set('boss:job-1', { hrActiveText: '今日活跃' });
+    adapter.detailContextMap.set('boss:job-2', { hrActiveText: '半年前活跃' });
+    adapter.detailContextMap.set('boss:job-3', { hrActiveText: '今日活跃' });
+    adapter.detailContextMap.set('boss:job-4', { hrActiveText: '今日活跃' });
+
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      filterConfigRepo,
+      throttler: createFastThrottler(),
+      detailBreathSleep: async () => {},
+    });
+
+    await engine.start({ dryRun: true, maxApplyCount: 10, maxConsecutiveFailures: 3 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.failedCount).toBe(0);
+    expect(snap.stats.detailFilteredCount).toBe(1);
+    expect(snap.stats.dryRunCount).toBe(3);
+    expect(snap.logs.filter((l) => l.level === 'info' && l.message.includes('详情匹配提示'))).toHaveLength(4);
+  });
 });

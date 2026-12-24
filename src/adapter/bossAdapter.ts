@@ -52,7 +52,54 @@ const DIALOG_DISMISS_FAILED_WARNING =
   '消息已发送并已记录去重，但自动关闭「留在此页」弹窗失败，请手动关闭后继续';
 
 export function normalizeKeyPart(value: string): string {
-  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+  return value
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+const COMPANY_ROLE_FUNDING_SUFFIX_PATTERN =
+  /(?:招聘|hr|hrbp|人事|猎头|顾问|经理|主管|总监|专员|专家|负责人|合伙人|创始人|ceo|cto|coo|vp|官|助理|面试官|人才|轮|已上市|不需要融资|未融资)/i;
+
+/**
+ * 安全右锚定剥离 Boss 详情区 HR 认证行末尾的角色/融资阶段后缀。
+ * 严禁使用粗糙 split('·')[0]，以保护「A·O·史密斯」「麦当劳·中国」等含中点真公司名。
+ */
+export function stripDetailCompanySuffix(raw: string): string {
+  const normalized = (raw ?? '')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) {
+    return '';
+  }
+
+  // Rule 1: spaced separator (right-anchored single trailing segment)
+  const spacedMatch = normalized.match(/^(.*?)(?:\s+[·•・|｜]\s+)[^·•・|｜]+$/);
+  if (spacedMatch?.[1]) {
+    const left = spacedMatch[1].trim();
+    if (left.replace(/\s+/g, '').length >= 2) {
+      return left;
+    }
+  }
+
+  // Rule 2: tight separator without spaces (conservative HR/funding suffix guard)
+  const tightMatch = normalized.match(/^(.*?)([·•・|｜])([^·•・|｜]+)$/);
+  if (tightMatch?.[1] && tightMatch?.[3]) {
+    const left = tightMatch[1].trim();
+    const tail = tightMatch[3].trim();
+    if (
+      left.replace(/\s+/g, '').length >= 2 &&
+      COMPANY_ROLE_FUNDING_SUFFIX_PATTERN.test(tail)
+    ) {
+      return left;
+    }
+  }
+
+  return normalized;
 }
 
 export function normalizeCompactText(value: string): string {
@@ -84,17 +131,19 @@ export function isTitleMatched(detailTitleText: string, expectedTitle: string): 
 }
 
 export function isCompanyMatched(detailCompanyText: string, expectedCompany: string): boolean {
-  if (!detailCompanyText || !expectedCompany) {
+  const cleanedDetail = normalizeKeyPart(stripDetailCompanySuffix(detailCompanyText));
+  const normalizedExpected = normalizeKeyPart(expectedCompany);
+  if (!cleanedDetail || !normalizedExpected) {
     return false;
   }
-  if (detailCompanyText === expectedCompany) {
+  if (cleanedDetail === normalizedExpected) {
     return true;
   }
-  if (detailCompanyText.length < 2 || expectedCompany.length < 2) {
+  if (cleanedDetail.length < 2 || normalizedExpected.length < 2) {
     return false;
   }
   return (
-    detailCompanyText.includes(expectedCompany) || expectedCompany.includes(detailCompanyText)
+    cleanedDetail.includes(normalizedExpected) || normalizedExpected.includes(cleanedDetail)
   );
 }
 
@@ -322,26 +371,75 @@ function describeElementBrief(el: HTMLElement): string {
   return classes.length > 0 ? `${tag}.${classes.join('.')}` : tag;
 }
 
+function readJobIdFromAttrs(el: Element | null | undefined): string | undefined {
+  if (!el) {
+    return undefined;
+  }
+  const direct =
+    el.getAttribute('data-jid')?.trim() ||
+    el.getAttribute('data-jobid')?.trim() ||
+    el.getAttribute('data-job-id')?.trim() ||
+    el.getAttribute('data-encrypt-job-id')?.trim();
+  if (direct) {
+    return direct;
+  }
+  const urlCandidate =
+    el.getAttribute('href') ||
+    el.getAttribute('data-url') ||
+    el.getAttribute('redirect-url');
+  return extractJobIdFromUrl(urlCandidate);
+}
+
+function readDetailJobId(container: HTMLElement): string | undefined {
+  const fromContainer = readJobIdFromAttrs(container);
+  if (fromContainer) {
+    return fromContainer;
+  }
+
+  const idNode = container.querySelector<HTMLElement>(
+    '[data-jid], [data-jobid], [data-job-id], [data-encrypt-job-id]',
+  );
+  const fromIdNode = readJobIdFromAttrs(idNode);
+  if (fromIdNode) {
+    return fromIdNode;
+  }
+
+  const detailLinks = queryAllUnique(container, BOSS_SELECTORS.detailJobLink);
+  for (const linkEl of detailLinks) {
+    const fromLink = readJobIdFromAttrs(linkEl);
+    if (fromLink) {
+      return fromLink;
+    }
+  }
+
+  const chatBtns = queryAllUnique(container, BOSS_SELECTORS.detailChatButton);
+  for (const btn of chatBtns) {
+    const fromBtn = readJobIdFromAttrs(btn);
+    if (fromBtn) {
+      return fromBtn;
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.location.search) {
+    return extractJobIdFromUrl(window.location.href);
+  }
+  return undefined;
+}
+
 function readDetailFingerprint(container: HTMLElement | null): DetailFingerprint {
   if (!container) {
     return { rawTitle: '', title: '', rawCompany: '', company: '' };
   }
   const rawTitle = readText(queryFirst(container, BOSS_SELECTORS.detailTitle));
   const rawCompany = readText(queryFirst(container, BOSS_SELECTORS.detailCompany));
-  const linkEl = queryFirst(container, BOSS_SELECTORS.jobLink) as HTMLAnchorElement | null;
-  const href = linkEl?.getAttribute('href') ?? undefined;
-  const jobId =
-    container.getAttribute('data-jid')?.trim() ||
-    container.getAttribute('data-job-id')?.trim() ||
-    container.getAttribute('data-encrypt-job-id')?.trim() ||
-    linkEl?.getAttribute('data-jid')?.trim() ||
-    extractJobIdFromUrl(href);
+  const strippedCompany = stripDetailCompanySuffix(rawCompany);
+  const jobId = readDetailJobId(container);
 
   return {
     rawTitle,
     title: normalizeKeyPart(rawTitle),
     rawCompany,
-    company: normalizeKeyPart(rawCompany),
+    company: normalizeKeyPart(strippedCompany),
     jobId: jobId || undefined,
   };
 }
@@ -388,10 +486,12 @@ export class BossAdapter implements SiteAdapter {
       const jobUrl = href ? new URL(href, window.location.origin).toString() : undefined;
 
       const encryptJobId =
-        card.getAttribute('data-jid') ??
-        card.getAttribute('data-job-id') ??
-        card.getAttribute('data-encrypt-job-id') ??
-        linkEl?.getAttribute('data-jid') ??
+        card.getAttribute('data-jid')?.trim() ||
+        card.getAttribute('data-jobid')?.trim() ||
+        card.getAttribute('data-job-id')?.trim() ||
+        card.getAttribute('data-encrypt-job-id')?.trim() ||
+        linkEl?.getAttribute('data-jid')?.trim() ||
+        linkEl?.getAttribute('data-jobid')?.trim() ||
         extractJobIdFromUrl(href);
 
       const jobKey = extractJobKey({
@@ -476,20 +576,22 @@ export class BossAdapter implements SiteAdapter {
         const detailBtn = this.findDetailChatButton(detailContainer);
 
         const titleMatches = isTitleMatched(current.title, expectedTitle);
-
-        const jobIdMatches =
-          !expectedJobId || !current.jobId || current.jobId === expectedJobId;
-
+        const hasBothIds = Boolean(expectedJobId && current.jobId);
+        const jobIdConflict = hasBothIds && current.jobId !== expectedJobId;
+        const jobIdStrictMatch = hasBothIds && current.jobId === expectedJobId;
         const companyMatches =
           !hasExpectedCompany ||
           !current.company ||
           isCompanyMatched(current.company, expectedCompany);
 
+        const titleChanged =
+          !prevFingerprint.title || !isTitleMatched(prevFingerprint.title, expectedTitle);
+        const companyChanged =
+          !prevFingerprint.company || current.company !== prevFingerprint.company;
+
         let identitySwitched = true;
         if (prevHasSameTitleDiffIdentity) {
-          const switchedByJobId = Boolean(
-            expectedJobId && current.jobId && current.jobId === expectedJobId,
-          );
+          const switchedByJobId = jobIdStrictMatch;
           const switchedByCompany = Boolean(
             hasExpectedCompany &&
               current.company &&
@@ -498,22 +600,52 @@ export class BossAdapter implements SiteAdapter {
           identitySwitched = switchedByJobId || switchedByCompany;
         }
 
-        if (titleMatches && companyMatches && jobIdMatches && identitySwitched && detailBtn) {
-          const detailBtnText = readText(detailBtn);
-          return {
-            matched: true,
-            alreadyCommunicated: Boolean(hasAnyKeyword(detailBtnText, ALREADY_CHAT_TEXTS)),
-          };
+        if (titleMatches && detailBtn && !jobIdConflict) {
+          const alreadyCommunicated = Boolean(hasAnyKeyword(readText(detailBtn), ALREADY_CHAT_TEXTS));
+
+          // Tier 1: Both job IDs exist and strictly match -> accept even for agency/subsidiary names
+          if (jobIdStrictMatch) {
+            const notice =
+              hasExpectedCompany && current.company && !companyMatches
+                ? `详情匹配提示（已由职位 ID 确认代招/主体差异）：左卡「${job.company}」vs 右侧「${current.rawCompany}」`
+                : undefined;
+            return { matched: true, alreadyCommunicated, notice };
+          }
+
+          // Tier 2: Suffix-stripped company matches (or graceful degradation when company unavailable) and not stale same-title residue
+          if (companyMatches && identitySwitched) {
+            return { matched: true, alreadyCommunicated };
+          }
+
+          // Tier 3 (Option A1): No dual-ID check available, but title (>=4 chars) & company both switched from a different previous job
+          if (
+            !hasBothIds &&
+            !prevHasSameTitleDiffIdentity &&
+            expectedTitle.length >= TITLE_INCLUDES_MIN_LEN &&
+            titleChanged &&
+            companyChanged &&
+            hasExpectedCompany &&
+            Boolean(current.company) &&
+            !companyMatches
+          ) {
+            return {
+              matched: true,
+              alreadyCommunicated,
+              notice: `详情匹配提示（无职位 ID，已由异名切换指纹确认代招/主体差异）：左卡「${job.company}」vs 右侧「${current.rawCompany}」`,
+            };
+          }
         }
+
+        const diagContext = `去后缀:「${current.company || '空'}」，ID(期望:${expectedJobId || '无'}/实际:${current.jobId || '无'})，标题变化:${titleChanged ? '是' : '否'}，公司变化:${companyChanged ? '是' : '否'}`;
 
         if (!detailBtn) {
           lastDiagnostic = this.buildMissingChatButtonDiagnostic(detailContainer, current.rawTitle);
         } else if (!titleMatches) {
-          lastDiagnostic = `标题失配（期望「${job.title}」，实际「${current.rawTitle || '空'}」）`;
+          lastDiagnostic = `标题失配（期望「${job.title}」，实际「${current.rawTitle || '空'}」，${diagContext}）`;
+        } else if (jobIdConflict) {
+          lastDiagnostic = `职位ID失配（期望「${expectedJobId}」，实际「${current.jobId || '空'}」，${diagContext}）`;
         } else if (!companyMatches || !identitySwitched) {
-          lastDiagnostic = `公司名或职位标识失配（期望「${job.company}」，实际「${current.rawCompany || '空'}」）`;
-        } else if (!jobIdMatches) {
-          lastDiagnostic = `职位ID失配（期望「${expectedJobId}」，实际「${current.jobId || '空'}」）`;
+          lastDiagnostic = `公司名或职位标识失配（期望「${job.company}」，实际「${current.rawCompany || '空'}」，${diagContext}）`;
         }
       }
 

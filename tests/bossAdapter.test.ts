@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BossAdapter,
+  isCompanyMatched,
   isDialogContainerVisible,
   isGreetSuccessText,
   isTitleMatched,
+  stripDetailCompanySuffix,
 } from '../src/adapter/bossAdapter';
 
 function markVisible(el: HTMLElement, width = 120, height = 36): void {
@@ -874,5 +876,203 @@ describe('BossAdapter', () => {
     adapter.clearFilteredMarks();
     expect(nowrapBareCard.style.getPropertyValue('position')).toBe('static');
     expect(document.querySelectorAll('[data-baa-filter-badge="1"]')).toHaveLength(0);
+  });
+
+  it('BUG-5 #1 (Tier 1): accepts agency/subsidiary company mismatch when both job IDs match (data-jobid & a.more-job-desc) and attaches notice', async () => {
+    const card1 = createJobCard({
+      jid: 'jid-agency-1',
+      title: '周结深圳ai采集协助实习生',
+      company: '至顶科技',
+    });
+    const card2 = createJobCard({
+      jid: 'jid-agency-2',
+      title: '前端开发实习生',
+      company: '某品牌科技',
+    });
+    document.body.append(card1, card2);
+
+    // Source A: data-jobid inside detail container
+    const detail1 = document.createElement('div');
+    detail1.className = 'job-detail-box';
+    markVisible(detail1, 600, 500);
+    detail1.setAttribute('data-jobid', 'jid-agency-1');
+    const title1 = document.createElement('h1');
+    title1.className = 'job-name';
+    title1.textContent = '周结深圳ai采集协助实习生';
+    const bossAttr1 = document.createElement('div');
+    bossAttr1.className = 'boss-info-attr';
+    bossAttr1.textContent = '国科云腾 · 人才鉴别官';
+    const btn1 = document.createElement('a');
+    btn1.className = 'op-btn-chat';
+    btn1.textContent = '立即沟通';
+    markVisible(btn1);
+    detail1.append(title1, bossAttr1, btn1);
+    document.body.appendChild(detail1);
+
+    const adapter = new BossAdapter();
+    const jobs = adapter.scanVisibleJobs();
+    const res1 = await adapter.openJobDetail(jobs[0], new AbortController().signal);
+    expect(res1.matched).toBe(true);
+    expect(res1.alreadyCommunicated).toBe(false);
+    expect(res1.notice).toContain('至顶科技');
+    expect(res1.notice).toContain('国科云腾');
+
+    // Source B: a.more-job-desc[href*="/job_detail/..."]
+    detail1.removeAttribute('data-jobid');
+    title1.textContent = '前端开发实习生';
+    bossAttr1.textContent = '代招HR公司 · 招聘专员';
+    const moreLink = document.createElement('a');
+    moreLink.className = 'more-job-desc';
+    moreLink.setAttribute('href', '/job_detail/jid-agency-2.html?ka=detail');
+    moreLink.textContent = '查看更多信息';
+    detail1.appendChild(moreLink);
+
+    const res2 = await adapter.openJobDetail(jobs[1], new AbortController().signal);
+    expect(res2.matched).toBe(true);
+    expect(res2.notice).toContain('某品牌科技');
+    expect(res2.notice).toContain('代招HR公司');
+  });
+
+  it('BUG-5 #2 (ID hard veto): rejects mismatch when both job IDs exist and conflict, prioritizing ID mismatch diagnostic', async () => {
+    const card = createJobCard({
+      jid: 'expected-id-1',
+      title: 'React 前端开发',
+      company: '星河科技',
+    });
+    document.body.appendChild(card);
+
+    createDetailPane({
+      jid: 'stale-id-999',
+      title: 'React 前端开发',
+      company: '星河科技',
+      chatText: '立即沟通',
+    });
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+    const promise = adapter.openJobDetail(job, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await promise;
+
+    expect(result.matched).toBe(false);
+    expect(result.reason).toContain('职位ID失配');
+    expect(result.reason).toContain('expected-id-1');
+    expect(result.reason).toContain('stale-id-999');
+  });
+
+  it('BUG-5 #3 (Tier 3 Option A1): allows controlled pass with notice when no jobId is present and both title (>=4) and company switched from a different previous job', async () => {
+    // Card without jobId
+    const card = document.createElement('li');
+    card.className = 'job-card-wrapper';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'job-name';
+    titleSpan.textContent = '周结深圳ai采集协助实习生';
+    const compSpan = document.createElement('span');
+    compSpan.className = 'company-name';
+    compSpan.textContent = '至顶科技';
+    card.append(titleSpan, compSpan);
+    document.body.appendChild(card);
+
+    // Previous detail shows a completely different job
+    const { titleEl, companyEl } = createDetailPane({
+      title: '前端开发工程师',
+      company: '星河科技 · 招聘经理',
+      chatText: '立即沟通',
+    });
+
+    card.addEventListener('click', () => {
+      setTimeout(() => {
+        titleEl.textContent = '周结深圳ai采集协助实习生';
+        if (companyEl) {
+          companyEl.textContent = '国科云腾 · 人才鉴别官';
+        }
+      }, 250);
+    });
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+    const promise = adapter.openJobDetail(job, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await promise;
+
+    expect(result.matched).toBe(true);
+    expect(result.alreadyCommunicated).toBe(false);
+    expect(result.notice).toContain('无职位 ID');
+    expect(result.notice).toContain('至顶科技');
+    expect(result.notice).toContain('国科云腾');
+  });
+
+  it('BUG-5 #4 (BUG-1 zero regression): keeps failing closed on same-title different-company preloaded/stale detail without jobId', async () => {
+    const card = document.createElement('li');
+    card.className = 'job-card-wrapper';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'job-name';
+    titleSpan.textContent = '前端开发实习生';
+    const compSpan = document.createElement('span');
+    compSpan.className = 'company-name';
+    compSpan.textContent = '目标科技';
+    card.append(titleSpan, compSpan);
+    document.body.appendChild(card);
+
+    // Preloaded detail has exact same title but different company, no jobId
+    createDetailPane({
+      title: '前端开发实习生',
+      company: '其他旧公司 · 招聘经理',
+      chatText: '立即沟通',
+    });
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+    const promise = adapter.openJobDetail(job, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await promise;
+
+    expect(result.matched).toBe(false);
+    expect(result.reason).toContain('公司名或职位标识失配');
+    expect(result.reason).toContain('标题变化:否');
+    expect(result.reason).toContain('公司变化:否');
+  });
+
+  it('BUG-5 #5: safely strips HR/funding suffixes without corrupting internal middle dots or matching role words', () => {
+    expect(stripDetailCompanySuffix('国科云腾 · 人才鉴别官')).toBe('国科云腾');
+    expect(stripDetailCompanySuffix('法本 · 招聘经理')).toBe('法本');
+    expect(stripDetailCompanySuffix('xx公司·HRBP')).toBe('xx公司');
+    expect(stripDetailCompanySuffix('xx科技 | 招聘专家')).toBe('xx科技');
+    expect(stripDetailCompanySuffix('A·O·史密斯 · 招聘经理')).toBe('A·O·史密斯');
+    expect(stripDetailCompanySuffix('麦当劳·中国')).toBe('麦当劳·中国');
+
+    expect(isCompanyMatched('法本 · 招聘经理', '法本')).toBe(true);
+    expect(isCompanyMatched('法本 · 招聘经理', '北京法本信息技术有限公司')).toBe(true);
+    expect(isCompanyMatched('xx公司·HRBP', 'xx公司')).toBe(true);
+    expect(isCompanyMatched('xx科技 | 招聘专家', 'xx科技')).toBe(true);
+    expect(isCompanyMatched('A·O·史密斯 · 招聘经理', 'A·O·史密斯')).toBe(true);
+    expect(isCompanyMatched('麦当劳·中国', '麦当劳·中国')).toBe(true);
+    expect(isCompanyMatched('无关公司 · 咨询顾问', '咨询')).toBe(false);
+  });
+
+  it('BUG-5 #6: timeout diagnostic reason includes stripped company, ID status, and title/company change flags', async () => {
+    const card = createJobCard({
+      jid: 'diag-exp-1',
+      title: 'Next.js 全栈实习生',
+      company: '至顶科技',
+    });
+    document.body.appendChild(card);
+
+    createDetailPane({
+      title: '前端开发工程师',
+      company: '国科云腾 · 人才鉴别官',
+      chatText: '立即沟通',
+    });
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+    const promise = adapter.openJobDetail(job, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await promise;
+
+    expect(result.matched).toBe(false);
+    expect(result.reason).toContain('ID(期望:diag-exp-1/实际:无)');
+    expect(result.reason).toContain('标题变化:');
+    expect(result.reason).toContain('公司变化:');
   });
 });

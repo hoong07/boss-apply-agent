@@ -81,6 +81,7 @@ export interface OpenDetailResult {
   matched: boolean;
   alreadyCommunicated: boolean;
   reason?: string;
+  notice?: string;
 }
 
 export interface ApplyActionResult {

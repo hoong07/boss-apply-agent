@@ -39,6 +39,14 @@ export const BOSS_SELECTORS = {
     'a[href*="/job_detail/"]',
     'a[href*="encryptJobId"]',
   ],
+  detailJobLink: [
+    'a.more-job-desc',
+    '.more-job-desc a',
+    'a[href*="/job_detail/"]',
+    'a[href*="encryptJobId"]',
+    '[data-url*="jobId"]',
+    '[data-url*="encryptJobId"]',
+  ],
   cardChatButton: [
     '.start-chat-btn',
     'a.btn-startchat',
