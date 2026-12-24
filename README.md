@@ -4,16 +4,16 @@
 
 **面向 Boss 直聘的原子化、低耦合、可演进 Chrome 扩展（Manifest V3）**
 
-[![Version](https://img.shields.io/badge/release-v0.1.0-0d9488?style=flat-square)](https://github.com/hoong07/boss-apply-agent/releases/latest)
+[![Version](https://img.shields.io/badge/version-v0.2.0-0d9488?style=flat-square)](https://github.com/hoong07/boss-apply-agent)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
-[![Vitest](https://img.shields.io/badge/tests-35%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 
 <p>
-  <a href="https://github.com/hoong07/boss-apply-agent/releases/latest">下载 Release 安装包</a> ·
-  <a href="#-使用指南">使用指南</a> ·
+  <a href="#-核心特性">核心特性</a> ·
+  <a href="#-安装与构建">安装与构建</a> ·
+  <a href="#-phase-2-使用指南">使用指南</a> ·
   <a href="#-三阶段演进路线">演进路线</a> ·
   <a href="#-安全与风控红线">安全合规</a>
 </p>
@@ -24,37 +24,37 @@
 
 > **合规声明**：本项目为 **100% 干净自研实现**，严格遵守平台安全合规红线——**绝不包含任何验证码/滑块绕过、登录态伪造或反风控对抗逻辑**。一旦命中风控或异常信号，立即熔断暂停并等待人工接管。
 
-## ✨ 核心特性（Phase 1 MVP）
+## ✨ 核心特性
 
+### Phase 1（MVP 基础闭环）
 | 能力 | 说明 |
 | --- | --- |
-| **Dry-Run 试跑模式** | 先演练再实投：同步橙色高亮左侧职位卡片与右侧「立即沟通」按钮，不真实点击、不写去重库 |
+| **Dry-Run 试跑模式** | 同步橙色高亮左侧职位卡片与右侧「立即沟通」按钮，不真实点击、不写去重库 |
 | **限速安全节流** | 每轮上限 `1~100`（默认 `20`），随机冷却默认 `4~9s`，代码层强制下限 **`≥ 2s`** |
 | **双重去重防重复** | 自动跳过页面「继续沟通」职位 + 本地 `chrome.storage.local` 持久化去重（支持过期清理与二次确认清空） |
 | **详情防错配校验** | 左右标题、公司名与职位标识双重核验，超时/失配即拒绝并清理高亮，杜绝弱网错投 |
 | **成功弹窗自动闭环** | 兼容多类可见弹窗容器与自定义固定浮层，识别「已向BOSS发送消息」后仅点击「留在此页」不跳聊天页 |
 | **风控熔断保护** | 命中滑块、验证码、登录失效、操作频繁、今日上限或连续失败超阈值时，立即熔断进入 `paused_risk` |
-| **Shadow DOM 悬浮栏** | 固定右下角、双向样式隔离，支持展开/折叠为迷你胶囊，点击工具栏扩展图标可快速显隐 |
+
+### Phase 2（自动筛选规则引擎 + Side Panel + 可拖拽悬浮窗）
+| 能力 | 说明 |
+| --- | --- |
+| **两段式过滤管线** | Stage 1 列表卡片初筛（零点击开销）+ Stage 2 详情面板精筛（拦截后强制 `400~800ms` 呼吸间隔） |
+| **6 项原子规则** | 公司黑名单、岗位标题正/反关键词、薪资下限双模式（实习日薪 元/天 & 全职月薪 K，跨单位防误杀）、HR 活跃度、JD 正文正/反关键词（`any/all`）、卡片命中轻标记 |
+| **字段缺失策略** | 全局默认 `allow`（放行并记提示），每条规则支持独立切换为 `skip` 严格跳过 |
+| **规则 JSON 导入导出** | 带 `schemaVersion` 与字段级严格校验，支持一键复制、下载 `.json`、覆盖导入与合并去重导入 |
+| **Chrome Side Panel** | 点击工具栏扩展图标直接打开侧边栏：筛选规则、拦截统计、导入导出、AI 助手（Phase 3 预留） |
+| **可拖拽悬浮控制栏** | 保留 `348px` 双行头部排版；展开态拖拽头部、折叠态拖拽胶囊（`4px` 点击/拖拽阈值），自动视口钳制并持久化位置，支持 Side Panel 一键复位 |
+| **卡片命中轻标记** | 被拦截卡片叠加轻量 `已过滤 · 原因` 角标并微降透明度（绝不 `display: none` 隐藏），通过 `WeakMap` 无痕还原 |
 
 ---
 
-## 📦 安装方式
+## 📦 安装与构建
 
-### 方式一：直接下载 Release 安装包（推荐，免构建）
-
-1. 前往 [**Releases 页面**](https://github.com/hoong07/boss-apply-agent/releases/latest) 下载最新版 **`boss-apply-agent-v0.1.0.zip`**。
-2. 将压缩包解压到本地固定目录（例如 `D:\extensions\boss-apply-agent`，**安装后请勿删除或移动该目录**）。
-3. 打开 Chrome 浏览器，访问 `chrome://extensions/`。
-4. 开启右上角 **「开发者模式」** 开关。
-5. 点击左上角 **「加载已解压的扩展程序」**，选择刚刚解压出的目录（里面应直接包含 `manifest.json`）。
-6. 在浏览器右上角扩展菜单中将 **Boss Apply Agent** 固定（Pin）到工具栏，方便随时切换面板显隐。
-
-### 方式二：从源码构建
+### 从源码构建
 
 ```bash
-# 1. 克隆仓库并安装依赖
-git clone https://github.com/hoong07/boss-apply-agent.git
-cd boss-apply-agent
+# 1. 安装依赖
 npm install
 
 # 2. 类型检查（TypeScript strict）
@@ -63,35 +63,40 @@ npm run typecheck
 # 3. 运行单元测试（Vitest）
 npm run test
 
-# 4. 构建 Chrome 扩展产物 dist/
+# 4. 构建 Chrome 扩展产物 dist/（SW ESM + Content IIFE + Side Panel HTML）
 npm run build
 ```
 
-构建脚本会自动执行双入口打包（Service Worker ESM + Content Script 自包含 IIFE），并校验 `dist/manifest.json`、入口文件及 `16 / 48 / 128 px` PNG 图标尺寸。构建完成后按上述步骤 3–6 加载 `dist/` 目录即可。
+`npm run build` 会执行三入口打包并自动校验：
+- `dist/manifest.json`（MV3、最小权限 `storage / tabs / sidePanel`、无 `default_popup`）
+- `dist/background.js`（无状态 ESM，包含 `openPanelOnActionClick`）
+- `dist/content.js`（自包含 IIFE，无顶层 `import/export`）
+- `dist/sidepanel/index.html`（严格 CSP：零内联 `<script>`、零内联事件处理器）
+- `dist/icons/icon-{16,48,128}.png`（精确尺寸校验）
+
+### 在 Chrome 中加载
+
+1. 打开 `chrome://extensions/`，开启右上角 **「开发者模式」**。
+2. 点击 **「加载已解压的扩展程序」**，选择本项目的 `dist/` 目录。
+3. 在浏览器工具栏固定 **Boss Apply Agent** 图标：点击图标即可打开 **Side Panel 配置中心**。
 
 ---
 
-## 🚀 使用指南
+## 🚀 Phase 2 使用指南
 
-1. **打开职位页并筛选**：登录 [Boss 直聘](https://www.zhipin.com/web/geek/jobs)，手动筛选好城市、薪资、经验、求职类型与关键词。
-2. **先开 Dry-Run 试跑**：打开悬浮面板中的 **「Dry-Run 试跑模式」** 开关，点击 **「开始 Dry-Run 试跑」**，确认左侧卡片与右侧「立即沟通」按钮高亮精准、日志公司/标题无误。
-3. **启动限速投递**：关闭 Dry-Run，按需调整参数后点击 **「开始限速投递」**（直接复用你的 Boss 账号默认招呼语）：
-   - 单轮上限：默认 `20`（范围 `1~100`）
-   - 随机延迟：默认 `4~9s`（硬性下限 `2s`）
-4. **随时掌控进度**：
-   - 运行中可随时点击红色 **「急停（立即中止）」** 立即停止；
-   - 遇到弹窗无法自动关闭或触发风控时，扩展会自动暂停进入「风控熔断」状态，等待人工处理；
-   - 点击「清空去重」会触发二次确认，避免误删历史记录。
-
-> **升级提示**：下载新版 Release zip 覆盖原目录后（或重新 `npm run build`），到 `chrome://extensions/` 点击对应扩展卡片的 **刷新（🔄）** 图标，再刷新 Boss 直聘标签页即可生效。
+1. **打开侧边栏配置规则**：点击浏览器工具栏扩展图标打开 Side Panel → 在 **「筛选规则」** Tab 按需启用 Stage 1 / Stage 2 规则（支持逗号/换行批量粘贴去重，变更实时同步到页面悬浮窗）。
+2. **开启自动筛选总开关**：可在 Side Panel 顶部或页面悬浮窗快捷开关切换，关闭时完全退回 Phase 1 透传模式。
+3. **自由拖拽与复位悬浮窗**：按住悬浮窗头部或折叠胶囊即可拖拽位置（自动限制在视口内并记住位置）；如果找不到悬浮窗，可在 Side Panel 点击 **「切换页面悬浮栏」** 或 **「重置悬浮窗位置」**。
+4. **先试跑再实投**：建议先开启 Dry-Run 试跑，查看 **「拦截统计」** Tab 与卡片上的 `已过滤 · ...` 轻标记，确认命中精准后再关闭 Dry-Run 启动限速投递。
+5. **备份与迁移规则**：在 **「导入导出」** Tab 一键复制或下载 `.json` 配置，支持「合并去重导入」与「覆盖导入」。
 
 ---
 
 ## 🗺️ 三阶段演进路线
 
-- [x] **Phase 1（当前 `v0.1.0` MVP）**：手动筛选 → Shadow DOM 悬浮栏限速投递 → 双重去重 → 详情防错配 → 成功弹窗自动闭环 → 风控熔断 → Dry-Run 试跑
-- [ ] **Phase 2（筛选规则引擎）**：基于 `src/engine/hooks.ts` 预留的 `PreApplyHook` / `FilterDecision` 接入关键词正/反匹配、公司黑名单、薪资区间、HR 活跃度过滤
-- [ ] **Phase 3（AI Agent Side Panel）**：基于 `src/shared/messages.ts` 预留的 `AI_EVALUATE_JOB_REQUEST` / `AI_PANEL_OPEN_REQUEST` 通道接入大模型评估与回复草稿助手
+- [x] **Phase 1（`v0.1.0` MVP）**：手动筛选 → Shadow DOM 悬浮栏限速投递 → 双重去重 → 详情防错配 → 成功弹窗自动闭环 → 风控熔断 → Dry-Run 试跑
+- [x] **Phase 2（`v0.2.0` 当前）**：两段式自动筛选规则引擎（6 项原子规则 + 薪资/活跃度解析 + JSON 导入导出）→ Chrome Side Panel 配置中心 → 可拖拽悬浮窗 → 卡片轻标记
+- [ ] **Phase 3（AI Agent Side Panel）**：基于 `AsyncDetailFilterRule` 槽位与 `AI_EVALUATE_JOB_REQUEST` 消息协议接入大模型匹配评估与招呼语草稿助手
 
 ---
 
@@ -100,19 +105,20 @@ npm run build
 ```text
 boss-apply-agent/
 ├── public/
-│   ├── manifest.json           # Chrome Manifest V3 清单（最小权限）
-│   └── icons/                  # 16×16 / 48×48 / 128×128 PNG 图标
+│   ├── manifest.json             # Chrome Manifest V3 清单（storage / tabs / sidePanel）
+│   └── icons/                    # 16×16 / 48×48 / 128×128 PNG 图标
 ├── scripts/
-│   ├── generate-icons.mjs      # 生成精确尺寸 PNG 图标
-│   └── build.mjs               # 双入口构建（SW ESM + Content IIFE）与 MV3 校验
+│   ├── generate-icons.mjs        # 生成精确尺寸 PNG 图标
+│   └── build.mjs                 # 三入口构建（SW ESM + Content IIFE + Side Panel）与 MV3 校验
 ├── src/
-│   ├── shared/                 # 类型定义、安全常量与强类型消息协议
-│   ├── adapter/                # Boss DOM 选择器唯一入口、SiteAdapter 与 BossAdapter
-│   ├── engine/                 # ApplyEngine 状态机、节流器、风控熔断器、Phase 2 Hook
-│   ├── storage/                # StorageAdapter、配置边界校验仓库、去重记录仓库
-│   ├── background/             # 无状态 MV3 Service Worker（切换面板 + Badge 同步）
-│   └── content/                # Shadow DOM 注入入口与 React 悬浮控制栏
-└── tests/                      # Vitest 单测（35 cases）
+│   ├── shared/                   # 基础类型、筛选 Schema（filterTypes.ts）、安全常量与消息协议
+│   ├── adapter/                  # Boss DOM 选择器表、SiteAdapter 与 BossAdapter
+│   ├── engine/                   # ApplyEngine、薪资/活跃度解析器、两段式过滤管线、节流与熔断器
+│   ├── storage/                  # StorageAdapter、投递/去重/筛选配置/统计/位置仓库与 JSON 导入导出
+│   ├── background/               # 无状态 Service Worker（openPanelOnActionClick + Badge + 路由）
+│   ├── content/                  # Shadow DOM 注入入口、可拖拽悬浮窗与拖拽位置 Hook
+│   └── sidepanel/                # Chrome Side Panel（筛选规则 / 拦截统计 / 导入导出 / AI 占位）
+└── tests/                        # Vitest 单元测试套件
 ```
 
 ---
@@ -120,19 +126,9 @@ boss-apply-agent/
 ## 🛡️ 安全与风控红线
 
 - **风控即停**：检测到滑块、图形验证、登录失效、操作频繁、异常访问、今日沟通达上限或连续失败超阈值时，立即熔断进入 `paused_risk`。
-- **温和节奏**：建议保持默认 `4~9s` 或更长随机间隔，单轮控制在小批量（10~30 个）。
-- **选择器隔离**：若 Boss 直聘前端改版导致卡片/按钮未命中，只需在 `src/adapter/selectors.ts` 增补候选选择器，核心状态机与存储层无需改动。
-- **反调试提醒**：Boss 直聘页面在部分弹窗状态下开启了 DevTools 检测，排查问题时请优先查看悬浮面板自带的实时诊断日志，勿尝试强开控制台或绕过检测。
-
----
-
-## 📝 更新日志
-
-### `v0.1.0`（2026-12-24）
-- 完成 Phase 1 MVP 全部核心闭环（`d47ae2e`）
-- 修复详情失配超时兜底误判（BUG-1）、Dry-Run 同步高亮右侧「立即沟通」按钮（BUG-2）、348px 面板双行头部换行（BUG-3）（`7f4ba56`）
-- 修复发送成功弹窗漏识别与同源风控短路漏洞，落地 3 项边界策略与纯本地超时诊断日志（BUG-4）（`0dba6fc`）
-- Vitest 单测覆盖增至 4 个测试文件 / **35/35** 通过
+- **温和节奏**：投递间隔代码层强制 `≥ 2s`（默认 `4~9s`）；Stage 2 精筛拦截后强制插入 `400~800ms` 随机呼吸间隔，支持 `AbortSignal` 急停。
+- **不隐藏原卡片**：卡片命中轻标记仅叠加只读角标与降低透明度，通过 `WeakMap` 精准恢复原样式，严禁 `display: none`。
+- **过滤不污染去重**：被自动筛选跳过的职位不写 `appliedRepo`、不计失败次数、不触发连续失败熔断。
 
 ---
 

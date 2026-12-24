@@ -29,7 +29,13 @@ export const STORAGE_KEYS = {
   CONFIG: 'boss_apply_agent:config',
   APPLIED_RECORDS: 'boss_apply_agent:applied_records',
   PANEL_UI_STATE: 'boss_apply_agent:panel_ui_state',
+  FILTER_CONFIG: 'boss_apply_agent:filter_config',
+  FILTER_STATS: 'boss_apply_agent:filter_stats',
+  PANEL_POSITION: 'baa_panel_position',
 } as const;
+
+export const DETAIL_FILTER_BREATH_MIN_MS = 400;
+export const DETAIL_FILTER_BREATH_MAX_MS = 800;
 
 export const SHADOW_HOST_ID = 'boss-apply-agent-shadow-host';
 export const BOSS_ORIGIN = 'https://www.zhipin.com';

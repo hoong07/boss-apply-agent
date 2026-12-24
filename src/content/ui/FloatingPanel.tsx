@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SiteAdapter } from '../../adapter/types';
 import type { ApplyEngine } from '../../engine/applyEngine';
+import { countEnabledFilterRules } from '../../engine/filterPipeline';
 import { MAX_APPLY_COUNT, MIN_APPLY_COUNT, MIN_DELAY_FLOOR_MS } from '../../shared/constants';
 import type { EngineSnapshot, EngineStatus } from '../../shared/types';
+import type { PanelPositionRepo } from '../../storage/panelPositionRepo';
+import { useDraggablePosition } from './useDraggablePosition';
 
 interface FloatingPanelProps {
   engine: ApplyEngine;
   adapter: SiteAdapter;
+  positionRepo?: PanelPositionRepo;
   onRegisterToggle: (handler: () => boolean) => void;
+  onRegisterResetPosition?: (handler: () => Promise<void>) => void;
 }
 
 const STATUS_META: Record<EngineStatus, { label: string; tone: string }> = {
@@ -25,7 +30,13 @@ function formatTime(ts: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPanelProps) {
+export function FloatingPanel({
+  engine,
+  adapter,
+  positionRepo,
+  onRegisterToggle,
+  onRegisterResetPosition,
+}: FloatingPanelProps) {
   const [snapshot, setSnapshot] = useState<EngineSnapshot>(() => engine.getSnapshot());
   const [visible, setVisible] = useState(true);
   const visibleRef = useRef(true);
@@ -38,6 +49,23 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
   const [maxSecInput, setMaxSecInput] = useState(() => String(snapshot.config.maxDelayMs / 1000));
 
   const logListRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    isDragging,
+    wrapperStyle,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerCancel,
+    consumeDragClick,
+    resetPosition,
+  } = useDraggablePosition({
+    positionRepo,
+    containerRef,
+    expanded,
+    visible,
+  });
 
   useEffect(() => {
     const unsubscribe = engine.subscribe((next) => {
@@ -62,6 +90,12 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
       return nextVisible;
     });
   }, [onRegisterToggle]);
+
+  useEffect(() => {
+    onRegisterResetPosition?.(async () => {
+      await resetPosition();
+    });
+  }, [onRegisterResetPosition, resetPosition]);
 
   useEffect(() => {
     const checkRoute = () => setIsJobPage(adapter.isJobListPage());
@@ -136,14 +170,36 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
     setConfirmClear(false);
   };
 
+  const handleToggleAutoFilter = async () => {
+    if (isBusy) {
+      return;
+    }
+    await engine.updateFilterConfig({ enabled: !snapshot.filterConfig.enabled });
+  };
+
+  const enabledRuleCount = countEnabledFilterRules(snapshot.filterConfig);
+
   if (!expanded) {
     return (
-      <div className="baa-capsule-wrap">
+      <div
+        ref={containerRef}
+        className="baa-drag-wrap"
+        style={wrapperStyle}
+      >
         <button
           type="button"
-          className={`baa-capsule baa-tone-${statusInfo.tone}`}
-          onClick={() => setExpanded(true)}
-          title="展开 Boss Apply Agent 控制面板"
+          className={`baa-capsule baa-tone-${statusInfo.tone} ${isDragging ? 'baa-dragging' : ''}`}
+          onPointerDown={(e) => handlePointerDown(e)}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onClick={() => {
+            if (consumeDragClick()) {
+              return;
+            }
+            setExpanded(true);
+          }}
+          title="点击展开 Boss Apply Agent 控制面板（按住拖动位置）"
         >
           <span className={`baa-dot baa-dot-${statusInfo.tone}`} />
           <span className="baa-capsule-title">Boss Apply</span>
@@ -158,45 +214,70 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
   }
 
   return (
-    <section className="baa-panel" aria-label="Boss Apply Agent 控制面板">
-      <header className="baa-header">
-        <div className="baa-header-top">
-          <div className="baa-title-group">
-            <span className="baa-logo">B</span>
-            <div className="baa-title-row">
-              <span className="baa-title">Boss Apply Agent</span>
-              <span className="baa-tag">MVP</span>
+    <div ref={containerRef} className="baa-drag-wrap" style={wrapperStyle}>
+      <section className="baa-panel" aria-label="Boss Apply Agent 控制面板">
+        <header
+          className={`baa-header baa-drag-handle ${isDragging ? 'baa-dragging' : ''}`}
+          onPointerDown={(e) => handlePointerDown(e, { ignoreInteractive: true })}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          title="按住头部可自由拖动悬浮窗位置"
+        >
+          <div className="baa-header-top">
+            <div className="baa-title-group">
+              <span className="baa-logo">B</span>
+              <div className="baa-title-row">
+                <span className="baa-title">Boss Apply Agent</span>
+                <span className="baa-tag">P2</span>
+              </div>
+            </div>
+            <div className="baa-header-actions">
+              <button
+                type="button"
+                className="baa-icon-btn"
+                onClick={() => setExpanded(false)}
+                title="折叠为胶囊"
+                aria-label="折叠面板"
+              >
+                ─
+              </button>
+              <button
+                type="button"
+                className="baa-icon-btn"
+                onClick={() => setVisible(false)}
+                title="隐藏面板（可在侧边栏重新开启）"
+                aria-label="隐藏面板"
+              >
+                ×
+              </button>
             </div>
           </div>
-          <div className="baa-header-actions">
-            <button
-              type="button"
-              className="baa-icon-btn"
-              onClick={() => setExpanded(false)}
-              title="折叠为胶囊"
-              aria-label="折叠面板"
-            >
-              ─
-            </button>
-            <button
-              type="button"
-              className="baa-icon-btn"
-              onClick={() => setVisible(false)}
-              title="隐藏面板（点击浏览器工具栏扩展图标可重新打开）"
-              aria-label="隐藏面板"
-            >
-              ×
-            </button>
+          <div className="baa-header-sub">
+            <div className="baa-subtitle">限速自动投递 · 双去重 · 风控熔断</div>
+            <span className={`baa-badge baa-badge-${statusInfo.tone}`}>
+              <span className={`baa-dot baa-dot-${statusInfo.tone}`} />
+              {statusInfo.label}
+            </span>
           </div>
+        </header>
+
+        <div className="baa-filter-bar">
+          <div className="baa-filter-bar-text">
+            自动筛选：{snapshot.filterConfig.enabled ? '开' : '关'} · 已启用 {enabledRuleCount} 条规则 · 点工具栏图标配规则
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="切换自动筛选总开关"
+            aria-checked={snapshot.filterConfig.enabled}
+            disabled={isBusy}
+            className={`baa-switch baa-switch-sm ${snapshot.filterConfig.enabled ? 'baa-switch-on-teal' : ''}`}
+            onClick={() => void handleToggleAutoFilter()}
+          >
+            <span className="baa-switch-thumb" />
+          </button>
         </div>
-        <div className="baa-header-sub">
-          <div className="baa-subtitle">限速自动投递 · 双去重 · 风控熔断</div>
-          <span className={`baa-badge baa-badge-${statusInfo.tone}`}>
-            <span className={`baa-dot baa-dot-${statusInfo.tone}`} />
-            {statusInfo.label}
-          </span>
-        </div>
-      </header>
 
       {!isJobPage && (
         <div className="baa-notice">
@@ -370,5 +451,6 @@ export function FloatingPanel({ engine, adapter, onRegisterToggle }: FloatingPan
         </div>
       </div>
     </section>
+    </div>
   );
 }

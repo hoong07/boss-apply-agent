@@ -72,7 +72,28 @@ async function runBuild() {
     },
   });
 
-  // 3. Post-build MV3 integrity verification
+  // 3. Build Side Panel UI (MV3 extension page)
+  await build({
+    root: path.resolve(rootDir, 'src/sidepanel'),
+    base: './',
+    configFile: false,
+    plugins: [react()],
+    publicDir: false,
+    define: {
+      'process.env.NODE_ENV': JSON.stringify('production'),
+    },
+    build: {
+      outDir: path.resolve(distDir, 'sidepanel'),
+      emptyOutDir: true,
+      sourcemap: false,
+      target: 'es2022',
+      rollupOptions: {
+        input: path.resolve(rootDir, 'src/sidepanel/index.html'),
+      },
+    },
+  });
+
+  // 4. Post-build MV3 integrity verification
   const manifestPath = path.join(distDir, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     throw new Error('dist/manifest.json missing after build');
@@ -81,6 +102,31 @@ async function runBuild() {
 
   if (manifest.manifest_version !== 3) {
     throw new Error(`Expected manifest_version 3, got ${manifest.manifest_version}`);
+  }
+
+  if (manifest.action?.default_popup) {
+    throw new Error('manifest.action.default_popup must NOT be set when using openPanelOnActionClick');
+  }
+
+  if (!Array.isArray(manifest.permissions) || !manifest.permissions.includes('sidePanel')) {
+    throw new Error('manifest.permissions must include "sidePanel"');
+  }
+
+  const sidePanelRelPath = manifest.side_panel?.default_path;
+  if (!sidePanelRelPath) {
+    throw new Error('manifest.side_panel.default_path is missing');
+  }
+  const sidePanelPath = path.join(distDir, sidePanelRelPath);
+  if (!fs.existsSync(sidePanelPath)) {
+    throw new Error(`Side panel HTML missing at ${sidePanelRelPath}`);
+  }
+
+  const sidePanelHtml = fs.readFileSync(sidePanelPath, 'utf8');
+  if (/<script\b(?![^>]*\bsrc=)[^>]*>/i.test(sidePanelHtml)) {
+    throw new Error(`${sidePanelRelPath} contains an inline <script> tag violating MV3 CSP`);
+  }
+  if (/\son[a-z]+\s*=/i.test(sidePanelHtml)) {
+    throw new Error(`${sidePanelRelPath} contains an inline event handler violating MV3 CSP`);
   }
 
   for (const requiredFile of ['background.js', 'content.js']) {
@@ -112,6 +158,13 @@ async function runBuild() {
   }
 
   const backgroundCode = fs.readFileSync(path.join(distDir, 'background.js'), 'utf8');
+  if (!backgroundCode.includes('openPanelOnActionClick')) {
+    throw new Error('dist/background.js must configure openPanelOnActionClick for Side Panel');
+  }
+  if (backgroundCode.includes('openPanelOnActionIconClick')) {
+    throw new Error('dist/background.js contains invalid openPanelOnActionIconClick property');
+  }
+
   for (const [name, code] of [
     ['content.js', contentCode],
     ['background.js', backgroundCode],
@@ -122,9 +175,10 @@ async function runBuild() {
   }
 
   console.log('\n[MV3 Verify] dist/ verified successfully:');
-  console.log(`  - manifest.json (MV${manifest.manifest_version})`);
-  console.log(`  - background.js (${(backgroundCode.length / 1024).toFixed(1)} KB)`);
+  console.log(`  - manifest.json (MV${manifest.manifest_version}, v${manifest.version})`);
+  console.log(`  - background.js (${(backgroundCode.length / 1024).toFixed(1)} KB, openPanelOnActionClick verified)`);
   console.log(`  - content.js (${(contentCode.length / 1024).toFixed(1)} KB, IIFE verified)`);
+  console.log(`  - ${sidePanelRelPath} (${(sidePanelHtml.length / 1024).toFixed(1)} KB, strict CSP verified)`);
   console.log(`  - icons verified (${Object.keys(manifest.icons ?? {}).join(', ')} px)`);
 }
 

@@ -26,6 +26,12 @@ export const BOSS_SELECTORS = {
     '[class*="company-name"]',
   ],
   salary: ['.salary', '.job-salary', '[class*="salary"]'],
+  cardSalary: [
+    '.salary',
+    '.job-salary',
+    '.job-info .salary',
+    '[class*="salary"]',
+  ],
   city: ['.job-area', '.job-area-wrapper', '[class*="job-area"]'],
   jobLink: [
     'a.job-card-left',
@@ -68,6 +74,28 @@ export const BOSS_SELECTORS = {
     'button.btn-startchat',
     '[class*="op-btn-chat"]',
     '[class*="btn-startchat"]',
+  ],
+  detailHrActive: [
+    '.boss-active-time',
+    '.job-boss-info .boss-active-time',
+    '.boss-info-attr .boss-active-time',
+    '.boss-active-status',
+    '[class*="boss-active"]',
+    '[class*="active-time"]',
+  ],
+  detailBossInfo: [
+    '.job-boss-info',
+    '.boss-info-attr',
+    '.job-detail-header',
+    '.detail-header',
+  ],
+  detailDescription: [
+    '.job-sec-text',
+    '.job-detail-section .desc',
+    '.job-detail-body .desc',
+    '.detail-content .text',
+    '.job-description',
+    '[class*="job-sec-text"]',
   ],
   listScrollContainer: [
     '.search-job-result',

@@ -1,9 +1,9 @@
 {
   "name": "boss-apply-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Boss 直聘原子化自动投递辅助工具（Chrome Manifest V3 扩展 - Phase 1 MVP）",
+  "description": "Boss 直聘原子化自动投递辅助工具（Chrome Manifest V3 扩展 - Phase 2 自动筛选规则引擎）",
   "scripts": {
     "generate:icons": "node scripts/generate-icons.mjs",
     "typecheck": "tsc --noEmit",

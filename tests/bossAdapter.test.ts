@@ -744,4 +744,52 @@ describe('BossAdapter', () => {
     expect(missingBtnResult.reason).toContain('Next.js 工程师');
     expect(missingBtnResult.reason).toContain('收藏');
   });
+
+  it('Phase 2: extracts detail HR activity (selector & fallback) and JD description safely without throwing', () => {
+    const card = createJobCard({ jid: 'p2-ctx', title: 'React 实习生', company: '极光科技' });
+    document.body.appendChild(card);
+    const { container } = createDetailPane({
+      title: 'React 实习生',
+      company: '极光科技',
+    });
+
+    const bossInfo = document.createElement('div');
+    bossInfo.className = 'job-boss-info';
+    const activeSpan = document.createElement('span');
+    activeSpan.textContent = '3日内活跃';
+    bossInfo.appendChild(activeSpan);
+
+    const desc = document.createElement('div');
+    desc.className = 'job-sec-text';
+    desc.textContent = '负责 React 与 TypeScript 前端开发，双休不加班。';
+    container.append(bossInfo, desc);
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+    const ctx = adapter.extractJobDetailContext(job);
+
+    expect(ctx.hrActiveText).toBe('3日内活跃');
+    expect(ctx.description).toContain('React 与 TypeScript');
+  });
+
+  it('Phase 2: marks filtered card with badge and lowered opacity (never display:none) and restores original style on clear', () => {
+    const card = createJobCard({ jid: 'p2-badge', title: '外包前端', company: '外包公司' });
+    card.style.setProperty('opacity', '0.9');
+    card.style.setProperty('position', 'static');
+    document.body.appendChild(card);
+
+    const adapter = new BossAdapter();
+    const [job] = adapter.scanVisibleJobs();
+
+    adapter.markCardFiltered(job, '黑名单');
+    expect(card.style.getPropertyValue('display')).not.toBe('none');
+    expect(card.style.getPropertyValue('opacity')).toBe('0.55');
+    const badge = card.querySelector('[data-baa-filter-badge="1"]');
+    expect(badge?.textContent).toBe('已过滤 · 黑名单');
+
+    adapter.clearFilteredMarks();
+    expect(card.querySelector('[data-baa-filter-badge="1"]')).toBeNull();
+    expect(card.style.getPropertyValue('opacity')).toBe('0.9');
+    expect(card.style.getPropertyValue('position')).toBe('static');
+  });
 });

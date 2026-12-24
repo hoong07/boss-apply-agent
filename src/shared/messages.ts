@@ -4,6 +4,10 @@ export interface TogglePanelMessage {
   type: 'TOGGLE_PANEL';
 }
 
+export interface ResetPanelPositionMessage {
+  type: 'RESET_PANEL_POSITION';
+}
+
 export interface UpdateBadgeMessage {
   type: 'UPDATE_BADGE';
   payload: {
@@ -29,6 +33,7 @@ export interface AiPanelOpenRequestMessage {
 
 export type ExtensionMessage =
   | TogglePanelMessage
+  | ResetPanelPositionMessage
   | UpdateBadgeMessage
   | AiEvaluateJobRequestMessage
   | AiPanelOpenRequestMessage;

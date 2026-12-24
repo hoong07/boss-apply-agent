@@ -1,3 +1,5 @@
+export type { AsyncDetailFilterRule, CardFilterContext, CardFilterRule, DetailFilterContext } from './filterPipeline';
+
 import type { ApplyConfig, JobSummary, RunStats } from '../shared/types';
 
 export interface FilterDecision {

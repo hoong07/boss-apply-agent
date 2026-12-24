@@ -1,9 +1,15 @@
 import type { SiteAdapter } from '../adapter/types';
 import {
   DEFAULT_APPLY_CONFIG,
+  DETAIL_FILTER_BREATH_MAX_MS,
+  DETAIL_FILTER_BREATH_MIN_MS,
   EMPTY_SCROLL_COMPLETE_THRESHOLD,
   MAX_LOG_ENTRIES,
 } from '../shared/constants';
+import {
+  DEFAULT_FILTER_CONFIG,
+  type FilterConfig,
+} from '../shared/filterTypes';
 import type {
   ApplyConfig,
   EngineSnapshot,
@@ -16,15 +22,29 @@ import type {
 } from '../shared/types';
 import type { AppliedRepo } from '../storage/appliedRepo';
 import { type ConfigRepo, normalizeApplyConfig } from '../storage/configRepo';
+import { type FilterConfigRepo, normalizeFilterConfig } from '../storage/filterConfigRepo';
+import type { FilterStatsRepo } from '../storage/filterStatsRepo';
 import { CircuitBreaker } from './circuitBreaker';
+import {
+  type AsyncDetailFilterRule,
+  CardFilterPipeline,
+  createHrActivityRule,
+  createJdKeywordsRule,
+  DetailFilterPipeline,
+} from './filterPipeline';
 import { createPassThroughHook, type PreApplyHook, runPreApplyHooks } from './hooks';
-import { isAbortError, Throttler } from './throttler';
+import { isAbortError, sleepAbortable, Throttler } from './throttler';
 
 export interface ApplyEngineDeps {
   adapter: SiteAdapter;
   appliedRepo: AppliedRepo;
   configRepo: ConfigRepo;
+  filterConfigRepo?: FilterConfigRepo;
+  filterStatsRepo?: FilterStatsRepo;
+  extraDetailRules?: AsyncDetailFilterRule[];
   throttler?: Throttler;
+  detailBreathSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  detailBreathRandom?: () => number;
   hooks?: PreApplyHook[];
   now?: () => number;
 }
@@ -36,12 +56,16 @@ export class ApplyEngine {
   private stats: RunStats = {
     appliedCount: 0,
     skippedCount: 0,
+    cardFilteredCount: 0,
+    detailFilteredCount: 0,
+    filterHitsByRule: {},
     dryRunCount: 0,
     failedCount: 0,
     scannedCount: 0,
     totalAppliedHistory: 0,
   };
   private config: ApplyConfig = { ...DEFAULT_APPLY_CONFIG };
+  private filterConfig: FilterConfig = normalizeFilterConfig(DEFAULT_FILTER_CONFIG);
   private activeRisk: RiskSignal | null = null;
   private currentJob: JobSummary | null = null;
   private logs: LogEntry[] = [];
@@ -50,7 +74,13 @@ export class ApplyEngine {
   private readonly adapter: SiteAdapter;
   private readonly appliedRepo: AppliedRepo;
   private readonly configRepo: ConfigRepo;
+  private readonly filterConfigRepo?: FilterConfigRepo;
+  private readonly filterStatsRepo?: FilterStatsRepo;
+  private readonly cardFilterPipeline: CardFilterPipeline;
+  private readonly detailFilterPipeline: DetailFilterPipeline;
   private readonly throttler: Throttler;
+  private readonly detailBreathSleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly detailBreathRandom: () => number;
   private readonly circuitBreaker: CircuitBreaker;
   private readonly hooks: PreApplyHook[];
   private readonly now: () => number;
@@ -63,14 +93,27 @@ export class ApplyEngine {
     this.adapter = deps.adapter;
     this.appliedRepo = deps.appliedRepo;
     this.configRepo = deps.configRepo;
+    this.filterConfigRepo = deps.filterConfigRepo;
+    this.filterStatsRepo = deps.filterStatsRepo;
     this.now = deps.now ?? (() => Date.now());
     this.throttler = deps.throttler ?? new Throttler();
+    this.detailBreathSleep = deps.detailBreathSleep ?? sleepAbortable;
+    this.detailBreathRandom = deps.detailBreathRandom ?? Math.random;
     this.circuitBreaker = new CircuitBreaker(DEFAULT_APPLY_CONFIG.maxConsecutiveFailures, this.now);
     this.hooks = deps.hooks && deps.hooks.length > 0 ? [...deps.hooks] : [createPassThroughHook()];
+    this.cardFilterPipeline = new CardFilterPipeline();
+    this.detailFilterPipeline = new DetailFilterPipeline([
+      createHrActivityRule(),
+      createJdKeywordsRule(),
+      ...(deps.extraDetailRules ?? []),
+    ]);
   }
 
   async init(): Promise<EngineSnapshot> {
     this.config = await this.configRepo.load();
+    if (this.filterConfigRepo) {
+      this.filterConfig = await this.filterConfigRepo.load();
+    }
     this.circuitBreaker.setThreshold(this.config.maxConsecutiveFailures);
     await this.appliedRepo.purgeExpired(this.config.dedupeExpireDays, this.now());
     this.stats.totalAppliedHistory = await this.appliedRepo.count();
@@ -80,6 +123,10 @@ export class ApplyEngine {
 
   registerHook(hook: PreApplyHook): void {
     this.hooks.push(hook);
+  }
+
+  registerDetailFilterRule(rule: AsyncDetailFilterRule): void {
+    this.detailFilterPipeline.registerRule(rule);
   }
 
   subscribe(listener: EngineListener): () => void {
@@ -93,11 +140,15 @@ export class ApplyEngine {
   getSnapshot(): EngineSnapshot {
     return {
       status: this.status,
-      stats: { ...this.stats },
+      stats: {
+        ...this.stats,
+        filterHitsByRule: { ...this.stats.filterHitsByRule },
+      },
       activeRisk: this.activeRisk ? { ...this.activeRisk } : null,
       currentJob: this.currentJob ? { ...this.currentJob } : null,
       logs: this.logs.map((entry) => ({ ...entry })),
       config: { ...this.config },
+      filterConfig: normalizeFilterConfig(this.filterConfig),
     };
   }
 
@@ -106,6 +157,27 @@ export class ApplyEngine {
     this.circuitBreaker.setThreshold(this.config.maxConsecutiveFailures);
     this.emit();
     return { ...this.config };
+  }
+
+  async updateFilterConfig(patch: Partial<FilterConfig>): Promise<FilterConfig> {
+    if (this.filterConfigRepo) {
+      this.filterConfig = await this.filterConfigRepo.save(patch);
+    } else {
+      this.filterConfig = normalizeFilterConfig({ ...this.filterConfig, ...patch });
+    }
+    if (!this.filterConfig.enabled || !this.filterConfig.cardBadge.enabled) {
+      this.adapter.clearFilteredMarks();
+    }
+    this.emit();
+    return normalizeFilterConfig(this.filterConfig);
+  }
+
+  applyExternalFilterConfig(nextConfig: FilterConfig): void {
+    this.filterConfig = normalizeFilterConfig(nextConfig);
+    if (!this.filterConfig.enabled || !this.filterConfig.cardBadge.enabled) {
+      this.adapter.clearFilteredMarks();
+    }
+    this.emit();
   }
 
   async clearAppliedHistory(): Promise<void> {
@@ -125,22 +197,31 @@ export class ApplyEngine {
       ? await this.configRepo.save({ ...loaded, ...overrideConfig })
       : normalizeApplyConfig(loaded);
 
+    if (this.filterConfigRepo) {
+      this.filterConfig = await this.filterConfigRepo.load();
+    }
+
     this.circuitBreaker.reset();
     this.circuitBreaker.setThreshold(this.config.maxConsecutiveFailures);
     this.activeRisk = null;
     this.currentJob = null;
     this.adapter.clearHighlights();
+    this.adapter.clearFilteredMarks();
 
     const purged = await this.appliedRepo.purgeExpired(this.config.dedupeExpireDays, this.now());
     const historyCount = await this.appliedRepo.count();
     this.stats = {
       appliedCount: 0,
       skippedCount: 0,
+      cardFilteredCount: 0,
+      detailFilteredCount: 0,
+      filterHitsByRule: {},
       dryRunCount: 0,
       failedCount: 0,
       scannedCount: 0,
       totalAppliedHistory: historyCount,
     };
+    await this.persistFilterStats();
 
     if (purged > 0) {
       this.pushLog('info', `已自动清理 ${purged} 条超期历史去重记录`);
@@ -282,7 +363,36 @@ export class ApplyEngine {
             continue;
           }
 
-          // 3. Phase 2/3 Pre-apply filter hooks
+          // 3. Stage 1: Card filter pipeline (zero-click overhead, before openJobDetail)
+          const cardFilterDecision = this.cardFilterPipeline.evaluate({
+            job,
+            config: { ...this.config },
+            filterConfig: this.filterConfig,
+          });
+          for (const warning of cardFilterDecision.warnings) {
+            this.pushLog('info', `${warning}：${job.title}`, job.jobKey);
+          }
+          if (cardFilterDecision.action === 'skip') {
+            this.stats.skippedCount += 1;
+            this.stats.cardFilteredCount += 1;
+            if (cardFilterDecision.ruleId) {
+              this.stats.filterHitsByRule[cardFilterDecision.ruleId] =
+                (this.stats.filterHitsByRule[cardFilterDecision.ruleId] ?? 0) + 1;
+            }
+            if (this.filterConfig.cardBadge.enabled) {
+              this.adapter.markCardFiltered(job, cardFilterDecision.shortReason ?? '初筛过滤');
+            }
+            this.pushLog(
+              'info',
+              `初筛跳过（${cardFilterDecision.reason ?? '规则拦截'}）：${job.title} · ${job.company}`,
+              job.jobKey,
+            );
+            await this.persistFilterStats();
+            this.emit();
+            continue;
+          }
+
+          // 3b. Phase 1 / custom Pre-apply filter hooks
           const hookDecision = await runPreApplyHooks(
             this.hooks,
             { job, config: { ...this.config }, stats: { ...this.stats } },
@@ -336,6 +446,50 @@ export class ApplyEngine {
             this.pushLog('info', `跳过（详情页已沟通）：${job.title} · ${job.company}`, job.jobKey);
             this.emit();
             continue;
+          }
+
+          // 4b. Stage 2: Detail filter pipeline (before Dry-Run / triggerApply)
+          if (this.filterConfig.enabled) {
+            const detailContext = this.adapter.extractJobDetailContext(job);
+            const detailDecision = await this.detailFilterPipeline.evaluate(
+              {
+                job,
+                detail: detailContext,
+                config: { ...this.config },
+                filterConfig: this.filterConfig,
+              },
+              signal,
+            );
+            if (signal.aborted) {
+              break;
+            }
+            for (const warning of detailDecision.warnings) {
+              this.pushLog('info', `${warning}：${job.title}`, job.jobKey);
+            }
+            if (detailDecision.action === 'skip') {
+              this.adapter.highlightJobCard(job, 'clear');
+              this.adapter.highlightDetailChatButton('clear');
+              this.stats.skippedCount += 1;
+              this.stats.detailFilteredCount += 1;
+              if (detailDecision.ruleId) {
+                this.stats.filterHitsByRule[detailDecision.ruleId] =
+                  (this.stats.filterHitsByRule[detailDecision.ruleId] ?? 0) + 1;
+              }
+              if (this.filterConfig.cardBadge.enabled) {
+                this.adapter.markCardFiltered(job, detailDecision.shortReason ?? '精筛过滤');
+              }
+              this.pushLog(
+                'info',
+                `精筛跳过（${detailDecision.reason ?? '规则拦截'}）：${job.title} · ${job.company}`,
+                job.jobKey,
+              );
+              await this.persistFilterStats();
+              this.emit();
+
+              const breathMs = this.computeDetailBreathMs();
+              await this.detailBreathSleep(breathMs, signal);
+              continue;
+            }
           }
 
           // 5. Re-check risk signal right before apply action
@@ -525,6 +679,26 @@ export class ApplyEngine {
     if (this.logs.length > MAX_LOG_ENTRIES) {
       this.logs = this.logs.slice(this.logs.length - MAX_LOG_ENTRIES);
     }
+  }
+
+  private computeDetailBreathMs(): number {
+    const ratio = Math.min(1, Math.max(0, this.detailBreathRandom()));
+    return Math.round(
+      DETAIL_FILTER_BREATH_MIN_MS +
+        (DETAIL_FILTER_BREATH_MAX_MS - DETAIL_FILTER_BREATH_MIN_MS) * ratio,
+    );
+  }
+
+  private async persistFilterStats(): Promise<void> {
+    if (!this.filterStatsRepo) {
+      return;
+    }
+    await this.filterStatsRepo.save({
+      cardFilteredCount: this.stats.cardFilteredCount,
+      detailFilteredCount: this.stats.detailFilteredCount,
+      hitsByRule: { ...this.stats.filterHitsByRule },
+      updatedAt: this.now(),
+    });
   }
 
   private emit(): void {

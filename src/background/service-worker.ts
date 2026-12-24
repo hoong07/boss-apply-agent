@@ -1,6 +1,22 @@
-import { BOSS_JOB_PAGE_URL, BOSS_ORIGIN } from '../shared/constants';
 import type { ExtensionMessage, ExtensionResponse } from '../shared/messages';
 import type { EngineStatus } from '../shared/types';
+
+function enableSidePanelOnActionClick(): void {
+  if (typeof chrome !== 'undefined' && chrome.sidePanel?.setPanelBehavior) {
+    void chrome.sidePanel
+      .setPanelBehavior({ openPanelOnActionClick: true })
+      .catch((error) => {
+        console.warn('[Boss Apply Agent] Failed to set side panel behavior:', error);
+      });
+  }
+}
+
+// Required: exact property name is openPanelOnActionClick (no default_popup in manifest)
+enableSidePanelOnActionClick();
+
+chrome.runtime.onInstalled.addListener(() => {
+  enableSidePanelOnActionClick();
+});
 
 function computeBadgePresentation(
   status: EngineStatus,
@@ -29,18 +45,6 @@ function computeBadgePresentation(
   }
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
-  try {
-    if (tab.id !== undefined && tab.url?.startsWith(BOSS_ORIGIN)) {
-      await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' });
-      return;
-    }
-    await chrome.tabs.create({ url: BOSS_JOB_PAGE_URL });
-  } catch (error) {
-    console.warn('[Boss Apply Agent] Failed to toggle panel on tab:', error);
-  }
-});
-
 chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
@@ -63,11 +67,28 @@ chrome.runtime.onMessage.addListener(
             return;
           }
 
+          case 'TOGGLE_PANEL':
+          case 'RESET_PANEL_POSITION': {
+            const [activeTab] = await chrome.tabs.query({
+              active: true,
+              currentWindow: true,
+            });
+            if (activeTab?.id === undefined) {
+              sendResponse({ ok: false, error: '未找到当前活动标签页' });
+              return;
+            }
+            const tabResp = (await chrome.tabs.sendMessage(activeTab.id, message)) as
+              | ExtensionResponse
+              | undefined;
+            sendResponse(tabResp ?? { ok: true });
+            return;
+          }
+
           case 'AI_EVALUATE_JOB_REQUEST':
           case 'AI_PANEL_OPEN_REQUEST': {
             sendResponse({
               ok: false,
-              error: 'Phase 3 AI Agent 通道已预留，当前 Phase 1 MVP 尚未启用',
+              error: 'Phase 3 AI Agent 通道已预留，当前 Phase 2 尚未启用模型推理',
             });
             return;
           }

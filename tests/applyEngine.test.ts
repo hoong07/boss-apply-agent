@@ -5,6 +5,7 @@ import { ApplyEngine } from '../src/engine/applyEngine';
 import type { PreApplyHook } from '../src/engine/hooks';
 import { AbortError, Throttler } from '../src/engine/throttler';
 import { MIN_DELAY_FLOOR_MS } from '../src/shared/constants';
+import type { JobDetailContext } from '../src/shared/filterTypes';
 import type {
   ApplyActionResult,
   JobSummary,
@@ -13,6 +14,8 @@ import type {
 } from '../src/shared/types';
 import { AppliedRepo } from '../src/storage/appliedRepo';
 import { ConfigRepo, normalizeApplyConfig } from '../src/storage/configRepo';
+import { FilterConfigRepo } from '../src/storage/filterConfigRepo';
+import { FilterStatsRepo } from '../src/storage/filterStatsRepo';
 import { MemoryStorageAdapter } from '../src/storage/storageAdapter';
 
 function makeJob(index: number, overrides: Partial<JobSummary> = {}): JobSummary {
@@ -45,8 +48,12 @@ class MockSiteAdapter implements SiteAdapter {
   });
   highlights: Array<{ jobKey: string; mode: CardHighlightMode }> = [];
   buttonHighlights: CardHighlightMode[] = [];
+  filteredMarks: Array<{ jobKey: string; reason: string }> = [];
+  clearFilteredMarksCalls = 0;
   clearHighlightsCalls = 0;
+  openDetailCalls: string[] = [];
   triggerApplyCalls: string[] = [];
+  detailContextMap = new Map<string, JobDetailContext>();
   scrollCalls = 0;
 
   isJobListPage(): boolean {
@@ -58,7 +65,12 @@ class MockSiteAdapter implements SiteAdapter {
   }
 
   async openJobDetail(job: JobSummary, signal: AbortSignal): Promise<OpenDetailResult> {
+    this.openDetailCalls.push(job.jobKey);
     return this.openDetailHandler(job, signal);
+  }
+
+  extractJobDetailContext(job: JobSummary): JobDetailContext {
+    return this.detailContextMap.get(job.jobKey) ?? {};
   }
 
   highlightJobCard(job: JobSummary, mode: CardHighlightMode): void {
@@ -71,6 +83,14 @@ class MockSiteAdapter implements SiteAdapter {
 
   clearHighlights(): void {
     this.clearHighlightsCalls += 1;
+  }
+
+  markCardFiltered(job: JobSummary, shortReason: string): void {
+    this.filteredMarks.push({ jobKey: job.jobKey, reason: shortReason });
+  }
+
+  clearFilteredMarks(): void {
+    this.clearFilteredMarksCalls += 1;
   }
 
   async triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult> {
@@ -526,5 +546,72 @@ describe('ApplyEngine', () => {
     // job-2 (clicked:false failed) must NOT sleep.
     expect(delays).toHaveLength(2);
     expect(delays.every((ms) => ms >= MIN_DELAY_FLOOR_MS)).toBe(true);
+  });
+
+  it('Phase 2: Stage 1 skips before openJobDetail, Stage 2 skips before triggerApply with breath delay, and neither writes dedupe nor counts failures', async () => {
+    const storage = new MemoryStorageAdapter();
+    const configRepo = new ConfigRepo(storage);
+    const appliedRepo = new AppliedRepo(storage);
+    const filterConfigRepo = new FilterConfigRepo(storage);
+    const filterStatsRepo = new FilterStatsRepo(storage);
+
+    await filterConfigRepo.save({
+      enabled: true,
+      companyBlacklist: { enabled: true, matchMode: 'contains', companies: ['黑名单科技'] },
+      hrActivity: { enabled: true, maxAllowedLevel: 'within_3_days' },
+      cardBadge: { enabled: true },
+    });
+
+    const adapter = new MockSiteAdapter();
+    adapter.batches = [
+      [
+        makeJob(1, { company: '黑名单科技A' }),
+        makeJob(2, { company: '正常公司B' }),
+        makeJob(3, { company: '优质公司C' }),
+      ],
+    ];
+    adapter.detailContextMap.set('boss:job-2', { hrActiveText: '半年前活跃' });
+    adapter.detailContextMap.set('boss:job-3', { hrActiveText: '今日活跃' });
+
+    const breathDelays: number[] = [];
+    const engine = new ApplyEngine({
+      adapter,
+      appliedRepo,
+      configRepo,
+      filterConfigRepo,
+      filterStatsRepo,
+      throttler: createFastThrottler(undefined),
+      detailBreathRandom: () => 0.5,
+      detailBreathSleep: async (ms) => {
+        breathDelays.push(ms);
+      },
+    });
+
+    await engine.start({ dryRun: true, maxApplyCount: 10 });
+
+    const snap = engine.getSnapshot();
+    expect(snap.status).toBe('completed');
+    expect(snap.stats.cardFilteredCount).toBe(1);
+    expect(snap.stats.detailFilteredCount).toBe(1);
+    expect(snap.stats.skippedCount).toBe(2);
+    expect(snap.stats.dryRunCount).toBe(1);
+    expect(snap.stats.failedCount).toBe(0);
+    expect(snap.stats.filterHitsByRule).toEqual({
+      company_blacklist: 1,
+      hr_activity: 1,
+    });
+
+    // Stage 1 zero-click: job-1 NEVER opens detail
+    expect(adapter.openDetailCalls).toEqual(['boss:job-2', 'boss:job-3']);
+    // Stage 2: breath interval strictly within 400..800ms
+    expect(breathDelays).toEqual([600]);
+    // Both filtered cards got lightweight marks
+    expect(adapter.filteredMarks.map((m) => m.jobKey)).toEqual(['boss:job-1', 'boss:job-2']);
+    // Filtered jobs never written to dedupe repo
+    expect(await appliedRepo.count()).toBe(0);
+    // Persisted stats synced for Side Panel
+    const persistedStats = await filterStatsRepo.load();
+    expect(persistedStats.cardFilteredCount).toBe(1);
+    expect(persistedStats.detailFilteredCount).toBe(1);
   });
 });

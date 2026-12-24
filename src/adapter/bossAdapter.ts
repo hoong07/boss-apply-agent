@@ -1,5 +1,7 @@
+import { looksLikeHrActivityText } from '../engine/hrActivityParser';
 import { sleepAbortable } from '../engine/throttler';
 import { SHADOW_HOST_ID } from '../shared/constants';
+import type { JobDetailContext } from '../shared/filterTypes';
 import type {
   ApplyActionResult,
   JobSummary,
@@ -24,6 +26,13 @@ interface SavedHighlightStyle {
   outlineOffset: [string, string];
   boxShadow: [string, string];
 }
+
+interface SavedFilteredStyle {
+  opacity: [string, string];
+  position: [string, string];
+}
+
+const FILTER_BADGE_ATTR = 'data-baa-filter-badge';
 
 interface DetailFingerprint {
   rawTitle: string;
@@ -340,7 +349,9 @@ function readDetailFingerprint(container: HTMLElement | null): DetailFingerprint
 export class BossAdapter implements SiteAdapter {
   private readonly cardElementMap = new Map<string, HTMLElement>();
   private readonly originalStyles = new WeakMap<HTMLElement, SavedHighlightStyle>();
+  private readonly originalFilteredStyles = new WeakMap<HTMLElement, SavedFilteredStyle>();
   private readonly highlightedCards = new Set<HTMLElement>();
+  private readonly filteredCards = new Set<HTMLElement>();
   private highlightedChatBtn: HTMLElement | null = null;
 
   constructor(private readonly now: () => number = () => Date.now()) {}
@@ -399,7 +410,10 @@ export class BossAdapter implements SiteAdapter {
         jobKey,
         title,
         company,
-        salary: readText(queryFirst(card, BOSS_SELECTORS.salary)) || undefined,
+        salary:
+          readText(queryFirst(card, BOSS_SELECTORS.cardSalary)) ||
+          readText(queryFirst(card, BOSS_SELECTORS.salary)) ||
+          undefined,
         city: readText(queryFirst(card, BOSS_SELECTORS.city)) || undefined,
         jobUrl,
         encryptJobId: encryptJobId || undefined,
@@ -580,6 +594,120 @@ export class BossAdapter implements SiteAdapter {
     }
     this.highlightedCards.clear();
     this.highlightDetailChatButton('clear');
+  }
+
+  extractJobDetailContext(_job: JobSummary): JobDetailContext {
+    try {
+      const detailContainer = this.findDetailContainer();
+      if (!detailContainer) {
+        return {};
+      }
+
+      let hrActiveText = readText(queryFirst(detailContainer, BOSS_SELECTORS.detailHrActive));
+      if (!hrActiveText) {
+        const bossInfoArea =
+          queryFirst(detailContainer, BOSS_SELECTORS.detailBossInfo) ?? detailContainer;
+        const leafNodes = bossInfoArea.querySelectorAll<HTMLElement>('span, em, i, p, div');
+        for (const node of leafNodes) {
+          if (node.children.length > 0) {
+            continue;
+          }
+          const text = readText(node);
+          if (text && text.length <= 20 && looksLikeHrActivityText(text)) {
+            hrActiveText = text;
+            break;
+          }
+        }
+      }
+
+      const description = readText(queryFirst(detailContainer, BOSS_SELECTORS.detailDescription));
+
+      return {
+        hrActiveText: hrActiveText || undefined,
+        description: description || undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  markCardFiltered(job: JobSummary, shortReason: string): void {
+    const card = this.cardElementMap.get(job.jobKey);
+    if (!card || !document.contains(card)) {
+      return;
+    }
+
+    if (!this.originalFilteredStyles.has(card)) {
+      this.originalFilteredStyles.set(card, {
+        opacity: [card.style.getPropertyValue('opacity'), card.style.getPropertyPriority('opacity')],
+        position: [
+          card.style.getPropertyValue('position'),
+          card.style.getPropertyPriority('position'),
+        ],
+      });
+    }
+
+    // Light visual hint only — NEVER hide card with display: none
+    card.style.setProperty('opacity', '0.55');
+    if (window.getComputedStyle(card).position === 'static') {
+      card.style.setProperty('position', 'relative');
+    }
+
+    let badge = card.querySelector<HTMLElement>(`[${FILTER_BADGE_ATTR}="1"]`);
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.setAttribute(FILTER_BADGE_ATTR, '1');
+      badge.style.setProperty('position', 'absolute');
+      badge.style.setProperty('top', '6px');
+      badge.style.setProperty('right', '8px');
+      badge.style.setProperty('z-index', '2');
+      badge.style.setProperty('padding', '2px 7px');
+      badge.style.setProperty('border-radius', '999px');
+      badge.style.setProperty('font-size', '11px');
+      badge.style.setProperty('font-weight', '600');
+      badge.style.setProperty('line-height', '1.3');
+      badge.style.setProperty('background', '#fef3c7');
+      badge.style.setProperty('color', '#92400e');
+      badge.style.setProperty('border', '1px solid #fcd34d');
+      badge.style.setProperty('pointer-events', 'none');
+      badge.style.setProperty('white-space', 'nowrap');
+      card.appendChild(badge);
+    }
+
+    const cleanReason = (shortReason || '已拦截').slice(0, 18);
+    badge.textContent = `已过滤 · ${cleanReason}`;
+    this.filteredCards.add(card);
+  }
+
+  clearFilteredMarks(): void {
+    for (const card of this.filteredCards) {
+      const badge = card.querySelector(`[${FILTER_BADGE_ATTR}="1"]`);
+      badge?.remove();
+
+      const saved = this.originalFilteredStyles.get(card);
+      if (saved) {
+        const restoreProp = (name: string, [value, priority]: [string, string]) => {
+          if (value) {
+            card.style.setProperty(name, value, priority);
+          } else {
+            card.style.removeProperty(name);
+          }
+        };
+        restoreProp('opacity', saved.opacity);
+        restoreProp('position', saved.position);
+        this.originalFilteredStyles.delete(card);
+      } else {
+        card.style.removeProperty('opacity');
+        card.style.removeProperty('position');
+      }
+    }
+    this.filteredCards.clear();
+
+    // Defensive cleanup for any orphaned badge inside document
+    const orphanBadges = document.querySelectorAll(`[${FILTER_BADGE_ATTR}="1"]`);
+    for (const badge of orphanBadges) {
+      badge.remove();
+    }
   }
 
   async triggerApply(job: JobSummary, signal: AbortSignal): Promise<ApplyActionResult> {

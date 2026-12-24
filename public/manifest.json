@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Boss Apply Agent",
-  "version": "0.1.0",
-  "description": "Boss 直聘原子化自动投递辅助工具（Phase 1 MVP）：限速自动投递、双去重、风控熔断与 Dry-Run 试跑",
-  "permissions": ["storage", "tabs"],
+  "version": "0.2.0",
+  "description": "Boss 直聘原子化自动投递辅助工具（Phase 2）：两段式自动筛选规则引擎、Side Panel 配置中心与可拖拽悬浮控制栏",
+  "permissions": ["storage", "tabs", "sidePanel"],
   "host_permissions": ["https://www.zhipin.com/*"],
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
   "action": {
     "default_title": "Boss Apply Agent",
     "default_icon": {

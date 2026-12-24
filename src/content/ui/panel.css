@@ -16,9 +16,25 @@
 
 .baa-mount {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
-  pointer-events: auto;
+  inset: 0;
+  pointer-events: none;
+}
+
+.baa-drag-wrap {
+  z-index: 2147483640;
+  touch-action: none;
+}
+
+.baa-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.baa-dragging,
+.baa-drag-handle.baa-dragging,
+.baa-capsule.baa-dragging {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .baa-capsule-wrap {
@@ -37,9 +53,10 @@
   color: #0f172a;
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
+  cursor: grab;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
+  touch-action: none;
 }
 
 .baa-capsule:hover {
@@ -570,4 +587,45 @@
 .baa-log-error .baa-log-msg {
   color: #f87171;
   font-weight: 600;
+}
+
+.baa-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+}
+
+.baa-filter-bar-text {
+  font-size: 11px;
+  color: #0f766e;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.baa-switch-sm {
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+}
+
+.baa-switch-sm .baa-switch-thumb {
+  width: 14px;
+  height: 14px;
+}
+
+.baa-switch-sm.baa-switch-on-teal {
+  background: #0d9488;
+}
+
+.baa-switch-sm.baa-switch-on-teal .baa-switch-thumb {
+  transform: translateX(14px);
 }

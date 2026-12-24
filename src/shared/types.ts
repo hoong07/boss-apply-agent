@@ -1,3 +1,5 @@
+import type { FilterConfig } from './filterTypes';
+
 export type EngineStatus =
   | 'idle'
   | 'running'
@@ -56,6 +58,9 @@ export interface ApplyRecord {
 export interface RunStats {
   appliedCount: number;
   skippedCount: number;
+  cardFilteredCount: number;
+  detailFilteredCount: number;
+  filterHitsByRule: Record<string, number>;
   dryRunCount: number;
   failedCount: number;
   scannedCount: number;
@@ -94,4 +99,5 @@ export interface EngineSnapshot {
   currentJob: JobSummary | null;
   logs: LogEntry[];
   config: ApplyConfig;
+  filterConfig: FilterConfig;
 }
