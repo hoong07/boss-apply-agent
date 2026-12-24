@@ -4,10 +4,11 @@
 
 **面向 Boss 直聘的原子化、低耦合、可演进 Chrome 扩展（Manifest V3）**
 
-[![Version](https://img.shields.io/badge/version-v0.2.0-0d9488?style=flat-square)](https://github.com/hoong07/boss-apply-agent)
+[![Version](https://img.shields.io/badge/release-v0.2.0-0d9488?style=flat-square)](https://github.com/hoong07/boss-apply-agent/releases/latest)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![Vitest](https://img.shields.io/badge/tests-66%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 
 <p>
@@ -51,7 +52,13 @@
 
 ## 📦 安装与构建
 
-### 从源码构建
+### 方式一：直接下载 Release 安装包（推荐，免构建）
+
+1. 前往 [**Releases 页面**](https://github.com/hoong07/boss-apply-agent/releases/latest) 下载最新版 **`boss-apply-agent-v0.2.0.zip`**。
+2. 解压到本地固定目录（升级时可直接覆盖原目录，然后到 `chrome://extensions/` 点击刷新 🔄）。
+3. 打开 `chrome://extensions/`，开启右上角 **「开发者模式」**，点击 **「加载已解压的扩展程序」** 选择解压目录（内含 `manifest.json`）。
+
+### 方式二：从源码构建
 
 ```bash
 # 1. 安装依赖
