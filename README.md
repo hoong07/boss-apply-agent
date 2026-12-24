@@ -9,6 +9,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![Vitest](https://img.shields.io/badge/tests-35%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 
 <p>
   <a href="https://github.com/hoong07/boss-apply-agent/releases/latest">下载 Release 安装包</a> ·
@@ -132,3 +133,9 @@ boss-apply-agent/
 - 修复详情失配超时兜底误判（BUG-1）、Dry-Run 同步高亮右侧「立即沟通」按钮（BUG-2）、348px 面板双行头部换行（BUG-3）（`7f4ba56`）
 - 修复发送成功弹窗漏识别与同源风控短路漏洞，落地 3 项边界策略与纯本地超时诊断日志（BUG-4）（`0dba6fc`）
 - Vitest 单测覆盖增至 4 个测试文件 / **35/35** 通过
+
+---
+
+## 📄 开源协议与免责声明
+
+本项目基于 [**MIT License**](./LICENSE) 开源，仅供个人学习、工程实践与合规求职辅助使用。使用本工具时请遵守目标平台的使用条款，切勿将其改造为绕过验证码、风控或高频滥用工具；因使用本项目产生的任何账号风险或后果由使用者自行承担。
